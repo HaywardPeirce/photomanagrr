@@ -1,0 +1,604 @@
+const API_BASE = '/api'
+
+export interface Photo {
+  id: number
+  library_root_id: number
+  relative_path: string
+  file_hash: string
+  size_bytes: number
+  format: string
+  width: number | null
+  height: number | null
+  bit_depth: number | null
+  capture_date: string | null
+  capture_date_source: string
+  location_city: string | null
+  location_country: string | null
+  location_lat: number | null
+  location_lng: number | null
+  notes: string | null
+  is_missing: boolean
+  processing_status: 'pending' | 'processing' | 'ready' | 'failed'
+  /** Ingest stage it's at or failed in -- only 'convert' so far. */
+  processing_stage: string | null
+  /** Plain-language hint when failed. */
+  processing_error: string | null
+  thumbnail_derivative_id: number | null
+  current_derivative_id: number | null
+  tags?: Tag[]
+  people?: Person[]
+  exif_json?: string | null
+}
+
+export interface PhotoListResponse {
+  items: Photo[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export interface LibraryRoot {
+  id: number
+  root_key: string
+  label: string
+  container_path: string
+  enabled: boolean
+  last_scan_at: string | null
+  photo_count: number
+}
+
+export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'interrupted'
+
+export interface Job {
+  id: number
+  type: string
+  status: JobStatus
+  target_type: string | null
+  target_id: number | null
+  progress_current: number
+  progress_total: number
+  log_text: string
+  error_text: string | null
+  summary: string | null
+  current_item: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface Tag {
+  id: number
+  name: string
+}
+
+export interface Person {
+  id: number
+  name: string
+  notes: string | null
+  // Present (possibly null) only on Person entries nested in Photo.people --
+  // absent on bare Person fetches from listPeople()/getPerson().
+  region_x?: number | null
+  region_y?: number | null
+  region_w?: number | null
+  region_h?: number | null
+}
+
+export interface PersonAlbum {
+  id: number
+  name: string
+  mode: AlbumMode
+}
+
+export interface PersonDetail extends Person {
+  photo_count: number
+  albums: PersonAlbum[]
+}
+
+export interface Derivative {
+  id: number
+  photo_id: number
+  kind: string
+  parent_derivative_id: number | null
+  format: string
+  width: number | null
+  height: number | null
+  quality: number | null
+  is_current_viewable: boolean
+  created_at: string
+}
+
+export function derivativeFileUrl(derivativeId: number): string {
+  return `${API_BASE}/derivatives/${derivativeId}/file`
+}
+
+async function unwrap<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    const body = await res.text()
+    throw new Error(`${res.status} ${res.statusText}: ${body}`)
+  }
+  if (res.status === 204) return undefined as T
+  return res.json()
+}
+
+export interface PhotoListParams {
+  library_root_id?: number
+  q?: string
+  format?: string
+  from?: string
+  to?: string
+  person?: number[]
+  tag?: string
+  location?: string
+  sort?: string
+  include_missing?: boolean
+  page?: number
+  page_size?: number
+}
+
+function buildQuery(params: object): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    if (Array.isArray(value)) {
+      for (const item of value) search.append(key, String(item))
+    } else {
+      search.set(key, String(value))
+    }
+  }
+  const qs = search.toString()
+  return qs ? `?${qs}` : ''
+}
+
+export async function listPhotos(params: PhotoListParams = {}): Promise<PhotoListResponse> {
+  const res = await fetch(`${API_BASE}/photos${buildQuery(params)}`)
+  return unwrap<PhotoListResponse>(res)
+}
+
+export async function getPhoto(id: number): Promise<Photo> {
+  const res = await fetch(`${API_BASE}/photos/${id}`)
+  return unwrap<Photo>(res)
+}
+
+export interface PhotoUpdate {
+  location_city?: string | null
+  location_country?: string | null
+  location_lat?: number | null
+  location_lng?: number | null
+  notes?: string | null
+  capture_date?: string | null
+}
+
+export async function updatePhoto(id: number, update: PhotoUpdate): Promise<Photo> {
+  const res = await fetch(`${API_BASE}/photos/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+  })
+  return unwrap<Photo>(res)
+}
+
+export async function addTagToPhoto(photoId: number, tagName: string): Promise<Photo> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/tags/${encodeURIComponent(tagName)}`, {
+    method: 'POST',
+  })
+  return unwrap<Photo>(res)
+}
+
+export async function removeTagFromPhoto(photoId: number, tagName: string): Promise<Photo> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/tags/${encodeURIComponent(tagName)}`, {
+    method: 'DELETE',
+  })
+  return unwrap<Photo>(res)
+}
+
+export interface FaceRegion {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export async function addPersonToPhoto(
+  photoId: number,
+  personId: number,
+  region?: FaceRegion,
+): Promise<Photo> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/people/${personId}`, {
+    method: 'POST',
+    ...(region
+      ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(region) }
+      : {}),
+  })
+  return unwrap<Photo>(res)
+}
+
+export async function removePersonFromPhoto(photoId: number, personId: number): Promise<Photo> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/people/${personId}`, { method: 'DELETE' })
+  return unwrap<Photo>(res)
+}
+
+export async function clearPersonRegion(photoId: number, personId: number): Promise<Photo> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/people/${personId}/region`, {
+    method: 'DELETE',
+  })
+  return unwrap<Photo>(res)
+}
+
+export async function createPerson(name: string): Promise<Person> {
+  const res = await fetch(`${API_BASE}/people`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  return unwrap<Person>(res)
+}
+
+export interface BulkTagOptions {
+  add_tags?: string[]
+  remove_tags?: string[]
+  add_people?: number[]
+  remove_people?: number[]
+  location_city?: string | null
+  location_country?: string | null
+  notes_append?: string | null
+}
+
+export async function bulkTagPhotos(
+  photoIds: number[],
+  options: BulkTagOptions,
+): Promise<{ updated: number }> {
+  const res = await fetch(`${API_BASE}/photos/bulk/tag`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photo_ids: photoIds, ...options }),
+  })
+  return unwrap<{ updated: number }>(res)
+}
+
+export async function listLibraryRoots(): Promise<LibraryRoot[]> {
+  const res = await fetch(`${API_BASE}/settings/library-roots`)
+  return unwrap<LibraryRoot[]>(res)
+}
+
+export async function scanLibraryRoot(id: number): Promise<Job> {
+  const res = await fetch(`${API_BASE}/settings/library-roots/${id}/scan`, { method: 'POST' })
+  return unwrap<Job>(res)
+}
+
+export interface MediaPaths {
+  family_media_container_path: string
+  derivatives_dir: string
+  plex_export_dir: string
+}
+
+export async function getMediaPaths(): Promise<MediaPaths> {
+  const res = await fetch(`${API_BASE}/settings/media-paths`)
+  return unwrap<MediaPaths>(res)
+}
+
+export async function listJobs(
+  params: {
+    /** One status, or several comma-separated ("queued,running"). */
+    status?: string
+    job_type?: string
+    target_type?: string
+    target_id?: number
+    limit?: number
+  } = {},
+): Promise<Job[]> {
+  const res = await fetch(`${API_BASE}/jobs${buildQuery(params)}`)
+  return unwrap<Job[]>(res)
+}
+
+export async function getJob(id: number): Promise<Job> {
+  const res = await fetch(`${API_BASE}/jobs/${id}`)
+  return unwrap<Job>(res)
+}
+
+export interface ConvertOptions {
+  format?: string
+  quality?: number
+}
+
+export async function convertPhoto(photoId: number, options: ConvertOptions = {}): Promise<Job> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/convert`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  })
+  return unwrap<Job>(res)
+}
+
+export async function editPhoto(
+  photoId: number,
+  baseDerivativeId: number | null,
+  ops: object[],
+): Promise<Job> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/edit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ base_derivative_id: baseDerivativeId, ops }),
+  })
+  return unwrap<Job>(res)
+}
+
+export async function bulkConvertPhotos(
+  photoIds: number[],
+  options: ConvertOptions = {},
+): Promise<Job[]> {
+  const res = await fetch(`${API_BASE}/photos/bulk/convert`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photo_ids: photoIds, ...options }),
+  })
+  return unwrap<Job[]>(res)
+}
+
+export async function listTags(): Promise<Tag[]> {
+  const res = await fetch(`${API_BASE}/tags`)
+  return unwrap<Tag[]>(res)
+}
+
+export async function listPeople(): Promise<Person[]> {
+  const res = await fetch(`${API_BASE}/people`)
+  return unwrap<Person[]>(res)
+}
+
+export type AlbumMode = 'tool_only' | 'plex_visible'
+
+export interface Album {
+  id: number
+  name: string
+  mode: AlbumMode
+  export_slug: string | null
+  cover_photo_id: number | null
+  created_at: string
+  updated_at: string
+  photo_count: number
+  cover_thumbnail_derivative_id: number | null
+}
+
+export async function listAlbums(): Promise<Album[]> {
+  const res = await fetch(`${API_BASE}/albums`)
+  return unwrap<Album[]>(res)
+}
+
+export async function listPhotoAlbums(photoId: number): Promise<Album[]> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/albums`)
+  return unwrap<Album[]>(res)
+}
+
+export async function getAlbum(id: number): Promise<Album> {
+  const res = await fetch(`${API_BASE}/albums/${id}`)
+  return unwrap<Album>(res)
+}
+
+export async function createAlbum(name: string, mode: AlbumMode = 'tool_only'): Promise<Album> {
+  const res = await fetch(`${API_BASE}/albums`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mode }),
+  })
+  return unwrap<Album>(res)
+}
+
+export async function renameAlbum(id: number, name: string): Promise<Album> {
+  const res = await fetch(`${API_BASE}/albums/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  return unwrap<Album>(res)
+}
+
+export async function deleteAlbum(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/albums/${id}`, { method: 'DELETE' })
+  await unwrap<{ ok: boolean }>(res)
+}
+
+export async function setAlbumMode(id: number, mode: AlbumMode): Promise<Album> {
+  const res = await fetch(`${API_BASE}/albums/${id}/mode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  })
+  return unwrap<Album>(res)
+}
+
+export interface AlbumPhotoListParams {
+  q?: string
+  format?: string
+  from?: string
+  to?: string
+  person?: number[]
+  tag?: string
+  location?: string
+  sort?: string
+  include_missing?: boolean
+  page?: number
+  page_size?: number
+}
+
+export async function listAlbumPhotos(
+  albumId: number,
+  params: AlbumPhotoListParams = {},
+): Promise<PhotoListResponse> {
+  const res = await fetch(`${API_BASE}/albums/${albumId}/photos${buildQuery(params)}`)
+  return unwrap<PhotoListResponse>(res)
+}
+
+export async function addPhotosToAlbum(
+  albumId: number,
+  photoIds: number[],
+): Promise<{ added: number }> {
+  const res = await fetch(`${API_BASE}/albums/${albumId}/photos/bulk`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photo_ids: photoIds }),
+  })
+  return unwrap<{ added: number }>(res)
+}
+
+export async function removePhotosFromAlbum(
+  albumId: number,
+  photoIds: number[],
+): Promise<{ removed: number }> {
+  const res = await fetch(`${API_BASE}/albums/${albumId}/photos/bulk`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ photo_ids: photoIds, remove: true }),
+  })
+  return unwrap<{ removed: number }>(res)
+}
+
+export interface PlexSettings {
+  plex_base_url: string | null
+  plex_section_id: string | null
+  plex_auto_refresh: boolean
+  has_token: boolean
+}
+
+export interface PlexSettingsUpdate {
+  plex_base_url?: string
+  plex_token?: string
+  plex_section_id?: string
+  plex_auto_refresh?: boolean
+}
+
+export interface PlexTestResult {
+  ok: boolean
+  server_name: string | null
+  error: string | null
+}
+
+export interface PlexSection {
+  key: string | null
+  title: string | null
+  type: string | null
+}
+
+export async function getPlexSettings(): Promise<PlexSettings> {
+  const res = await fetch(`${API_BASE}/settings/plex`)
+  return unwrap<PlexSettings>(res)
+}
+
+export async function updatePlexSettings(update: PlexSettingsUpdate): Promise<PlexSettings> {
+  const res = await fetch(`${API_BASE}/settings/plex`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+  })
+  return unwrap<PlexSettings>(res)
+}
+
+export async function testPlexConnection(): Promise<PlexTestResult> {
+  const res = await fetch(`${API_BASE}/settings/plex/test`, { method: 'POST' })
+  return unwrap<PlexTestResult>(res)
+}
+
+export async function listPlexSections(): Promise<PlexSection[]> {
+  const res = await fetch(`${API_BASE}/settings/plex/sections`)
+  return unwrap<PlexSection[]>(res)
+}
+
+export async function triggerPlexRefresh(): Promise<{ ok: boolean }> {
+  const res = await fetch(`${API_BASE}/settings/plex/refresh`, { method: 'POST' })
+  return unwrap<{ ok: boolean }>(res)
+}
+
+export interface ConversionDefaults {
+  default_convert_format: string
+  default_convert_quality: number
+}
+
+export async function getConversionDefaults(): Promise<ConversionDefaults> {
+  const res = await fetch(`${API_BASE}/settings/conversion-defaults`)
+  return unwrap<ConversionDefaults>(res)
+}
+
+export async function updateConversionDefaults(
+  update: Partial<ConversionDefaults>,
+): Promise<ConversionDefaults> {
+  const res = await fetch(`${API_BASE}/settings/conversion-defaults`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+  })
+  return unwrap<ConversionDefaults>(res)
+}
+
+export function backupDatabaseUrl(): string {
+  return `${API_BASE}/settings/backup/database`
+}
+
+export interface StorageSummary {
+  library_bytes: number
+  derivatives_bytes: number
+  plex_export_bytes: number
+  derivative_counts: Record<string, number>
+  orphaned_derivative_count: number
+}
+
+export async function getStorageSummary(): Promise<StorageSummary> {
+  const res = await fetch(`${API_BASE}/settings/storage`)
+  return unwrap<StorageSummary>(res)
+}
+
+export async function purgeUnusedDerivatives(): Promise<Job> {
+  const res = await fetch(`${API_BASE}/settings/storage/purge-unused-derivatives`, {
+    method: 'POST',
+  })
+  return unwrap<Job>(res)
+}
+
+export async function regenerateThumbnails(): Promise<Job> {
+  const res = await fetch(`${API_BASE}/settings/storage/regenerate-thumbnails`, {
+    method: 'POST',
+  })
+  return unwrap<Job>(res)
+}
+
+export interface AppLogEntry {
+  id: number
+  level: string
+  logger: string | null
+  message: string
+  created_at: string
+}
+
+export async function listAppLogs(params: { level?: string } = {}): Promise<AppLogEntry[]> {
+  const res = await fetch(`${API_BASE}/settings/logs${buildQuery(params)}`)
+  return unwrap<AppLogEntry[]>(res)
+}
+
+export async function getPerson(personId: number): Promise<PersonDetail> {
+  const res = await fetch(`${API_BASE}/people/${personId}`)
+  return unwrap<PersonDetail>(res)
+}
+
+export async function renamePerson(personId: number, name: string): Promise<Person> {
+  const res = await fetch(`${API_BASE}/people/${personId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  return unwrap<Person>(res)
+}
+
+export async function updatePersonNotes(personId: number, notes: string): Promise<Person> {
+  const res = await fetch(`${API_BASE}/people/${personId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ notes: notes || null }),
+  })
+  return unwrap<Person>(res)
+}
+
+export async function mergePerson(personId: number, targetPersonId: number): Promise<Person> {
+  const res = await fetch(`${API_BASE}/people/${personId}/merge`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ target_person_id: targetPersonId }),
+  })
+  return unwrap<Person>(res)
+}

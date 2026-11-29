@@ -1,0 +1,35 @@
+services:
+  app:
+    image: ghcr.io/haywardpeirce/photomanagrr:latest
+    build:
+      context: .
+    env_file:
+      - .env
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      # SQLite DB + all other app-internal state -- NOT Plex-visible, kept
+      # off the big media volume so `make backup` stays cheap.
+      - ./data:/data
+      # One line per configured library root. Add a new pair here (and in
+      # .env) + restart to add a root. Read-only -- originals are never
+      # written to, ever.
+      - ${LIBRARY_ROOT_SLIDES_HOST_PATH:?set LIBRARY_ROOT_SLIDES_HOST_PATH in .env}:/library/slides:ro
+      # Shared parent with the Plex container. derivatives/ and plex-export/
+      # both live under $FAMILY_MEDIA_CONTAINER_PATH/photomanagrr/ -- this
+      # must be a subfolder of (or the same as) a path already mounted into
+      # your Plex container, so Plex needs zero config changes to see new
+      # albums. See README.md "Plex integration" for the relative-symlink
+      # layout this depends on.
+      - ${FAMILY_MEDIA_HOST_PATH:?set FAMILY_MEDIA_HOST_PATH in .env}:${FAMILY_MEDIA_CONTAINER_PATH:-/data-media}
+    restart: unless-stopped
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3

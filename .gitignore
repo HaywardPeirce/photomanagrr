@@ -1,0 +1,28 @@
+# Python
+backend/.venv/
+backend/**/__pycache__/
+backend/*.egg-info/
+backend/.pytest_cache/
+backend/.ruff_cache/
+backend/.coverage
+backend/htmlcov/
+
+# Node / frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# App-managed data (never committed -- this is the whole point of the app)
+data/
+backups/
+
+# Env files (secrets / host paths)
+.env
+!.env.example
+
+# Editor/OS
+.DS_Store
+*.swp
+
+# Local example/test photos (personal, multi-GB) -- never commit or bake into images.
+/photos/
