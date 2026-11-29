@@ -8,10 +8,10 @@ from app.logging_setup import get_logger
 
 logger = get_logger(__name__)
 
-# Health checks (Docker hits it every 30s) and the UI's job-progress polling
-# would otherwise drown out everything else at debug.
+# Health checks (Docker hits it every 30s) and the UI's job-progress and
+# log/activity-view polling would otherwise drown out everything else at debug.
 _SKIP_PATHS = ("/api/health",)
-_SKIP_GET_PREFIXES = ("/api/jobs",)
+_SKIP_GET_PREFIXES = ("/api/jobs", "/api/system/", "/api/activity")
 
 
 def _should_skip(method: str, path: str) -> bool:

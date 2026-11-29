@@ -6,6 +6,7 @@ import {
   ListChecks,
   PanelLeftClose,
   PanelLeftOpen,
+  ScrollText,
   Settings,
   Users,
 } from 'lucide-react'
@@ -17,6 +18,7 @@ const NAV_ITEMS = [
   { to: '/albums', label: 'Albums', icon: FolderOpen },
   { to: '/people', label: 'People', icon: Users },
   { to: '/jobs', label: 'Jobs', icon: ListChecks },
+  { to: '/logs', label: 'Logs', icon: ScrollText },
   { to: '/settings', label: 'Settings', icon: Settings },
 ]
 

@@ -1,4 +1,4 @@
-.PHONY: dev dev-backend dev-frontend install down deploy db-migrate backup
+.PHONY: dev dev-backend dev-frontend install check check-backend check-frontend down deploy db-migrate backup
 
 # Local native development: backend (uvicorn --reload) + frontend (Vite dev
 # server) running concurrently, no Docker involved.
@@ -17,6 +17,17 @@ dev-frontend:
 install:
 	cd backend && uv sync
 	cd frontend && npm install
+
+# Everything a change has to pass before it's done: type-check, lint and
+# tests for both halves. Run it and report the result before calling a
+# change finished (ai-project-standards testing/requirements.md).
+check: check-backend check-frontend
+
+check-backend:
+	cd backend && uv run ruff check . && uv run ruff format --check . && uv run pytest -q
+
+check-frontend:
+	cd frontend && npm run typecheck && npm run lint
 
 # Stop the container (dev or prod).
 down:

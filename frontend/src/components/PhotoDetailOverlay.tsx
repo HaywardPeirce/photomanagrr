@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, ImageOff, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FileX, ImageOff, X } from 'lucide-react'
 import { convertPhoto, getPhoto } from '../api/client'
 import { useJobTrigger } from '../lib/useJobs'
 import { JobButton } from './JobButton'
@@ -106,24 +106,24 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
         <X className="h-5 w-5" strokeWidth={2} />
       </button>
 
-      <button
-        type="button"
-        onClick={() => onNavigateSibling('prev')}
-        className="absolute left-2 top-1/2 z-50 -translate-y-1/2 rounded-full bg-black/40 p-2 text-white backdrop-blur-sm hover:bg-black/60"
-        aria-label="Previous photo"
-      >
-        <ChevronLeft className="h-5 w-5" strokeWidth={2} />
-      </button>
-      <button
-        type="button"
-        onClick={() => onNavigateSibling('next')}
-        className="absolute right-2 top-1/2 z-50 -translate-y-1/2 rounded-full bg-black/40 p-2 text-white backdrop-blur-sm hover:bg-black/60"
-        aria-label="Next photo"
-      >
-        <ChevronRight className="h-5 w-5" strokeWidth={2} />
-      </button>
-
       <div className="relative flex flex-1 items-center justify-center bg-black md:basis-2/3">
+        {/* Inside the photo pane, so they flank the photo rather than the page. */}
+        <button
+          type="button"
+          onClick={() => onNavigateSibling('prev')}
+          className="absolute left-2 top-1/2 z-50 -translate-y-1/2 rounded-full bg-black/40 p-2 text-white backdrop-blur-sm hover:bg-black/60"
+          aria-label="Previous photo"
+        >
+          <ChevronLeft className="h-5 w-5" strokeWidth={2} />
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigateSibling('next')}
+          className="absolute right-2 top-1/2 z-50 -translate-y-1/2 rounded-full bg-black/40 p-2 text-white backdrop-blur-sm hover:bg-black/60"
+          aria-label="Next photo"
+        >
+          <ChevronRight className="h-5 w-5" strokeWidth={2} />
+        </button>
         {photo?.current_derivative_id ? (
           <PhotoFaceCanvas
             photo={photo}
@@ -169,6 +169,13 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
           {isLoading && <p className="text-sm text-gray-400">Loading…</p>}
           {photo && tab === 'info' && (
             <>
+              {photo.is_missing && (
+                <p className="mb-5 flex gap-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                  <FileX className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={2} />
+                  The original file is no longer in the library folder. Its converted copy, tags and
+                  albums are kept; converting again needs the original back.
+                </p>
+              )}
               <PhotoInfoTab photo={photo} />
 
               <div className="mt-5 border-t border-gray-200 pt-5 dark:border-gray-800">
@@ -206,8 +213,8 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
                           : 'Convert'
                     }
                     activeLabel="Converting"
-                    // Already being converted by the import job.
-                    disabled={isPhotoProcessing(photo)}
+                    // Already being converted by the import job, or nothing to convert from.
+                    disabled={isPhotoProcessing(photo) || photo.is_missing}
                     className="rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
                   />
                 </div>

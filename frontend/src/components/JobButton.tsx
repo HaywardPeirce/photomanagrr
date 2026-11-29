@@ -100,7 +100,7 @@ export function JobStatusLine({ trigger }: { trigger: JobTrigger }) {
     return (
       <p className="text-xs text-red-600 dark:text-red-400">
         Last run failed: {firstLine}{' '}
-        <Link to="/jobs" className="underline underline-offset-2">
+        <Link to={`/logs?runId=${job.id}`} className="underline underline-offset-2">
           Details
         </Link>
       </p>
@@ -113,8 +113,18 @@ export function JobStatusLine({ trigger }: { trigger: JobTrigger }) {
       </p>
     )
   }
-  if (job.status === 'done' && job.summary) {
-    return <p className="text-xs text-gray-500 dark:text-gray-400">Last run: {job.summary}</p>
+  if ((job.status === 'done' || job.status === 'partial') && job.summary) {
+    const partial = job.status === 'partial'
+    return (
+      <p
+        className={`text-xs ${partial ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}`}
+      >
+        Last run: {job.summary}{' '}
+        <Link to={`/logs?runId=${job.id}`} className="underline underline-offset-2">
+          {partial ? 'See what failed' : 'Activity'}
+        </Link>
+      </p>
+    )
   }
   return null
 }

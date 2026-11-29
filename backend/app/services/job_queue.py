@@ -11,6 +11,8 @@ from app.db.session import SessionLocal
 from app.db.utcnow import utcnow
 from app.logging_setup import get_logger, request_shutdown
 from app.models import Job
+from app.services.activity import record_activity
+from app.services.error_hints import describe_error
 
 logger = get_logger(__name__)
 
@@ -24,6 +26,12 @@ class JobContext:
     def __init__(self, job_id: int, db: DBSession):
         self.job_id = job_id
         self.db = db
+        # Set by mark_partial(): the job finishes as 'partial', not 'done'.
+        self.partial = False
+
+    @property
+    def trigger(self) -> str:
+        return self.job.trigger
 
     @property
     def job(self) -> Job:
@@ -54,8 +62,30 @@ class JobContext:
         self.job.summary = summary
         self.db.commit()
 
+    def mark_partial(self) -> None:
+        """Some items in the batch failed: the job ends as 'partial', since
+        partial success isn't success (logging/ingest-pipelines.md rule 4)."""
+        self.partial = True
+
 
 ACTIVE_STATUSES = ("queued", "running")
+
+_JOB_LABELS = {
+    "scan": "Library scan",
+    "import_convert": "Import conversion",
+    "convert": "Conversion",
+    "edit_render": "Edit",
+    "album_export": "Plex album export",
+    "purge_derivatives": "Derivative purge",
+    "thumbnail_regen": "Thumbnail regeneration",
+    "activity_cleanup": "Activity cleanup",
+    "metadata_sync": "Metadata update",
+}
+
+
+def job_label(job_type: str) -> str:
+    return _JOB_LABELS.get(job_type, job_type)
+
 
 JobHandler = Callable[[JobContext], Awaitable[None]]
 
@@ -85,13 +115,17 @@ def enqueue_job(
     target_id: int | None = None,
     params: dict | None = None,
     dedupe: bool = False,
+    trigger: str = "manual",
 ) -> Job:
     """dedupe=True makes this idempotent per (type, target): if a matching job
     is already queued or running, that job is returned instead of a second
     one being queued. Used for whole-scope operations (scan a root, purge,
     regenerate) where a repeat click or a second tab should attach to the
     run in progress -- not for per-request work like edits, where each
-    request carries its own params."""
+    request carries its own params.
+
+    trigger is 'manual' for a user action and 'auto' for the scheduler or a
+    job chained from another; both run the same handler."""
     if dedupe:
         existing = (
             db.query(Job)
@@ -114,6 +148,7 @@ def enqueue_job(
         target_type=target_type,
         target_id=target_id,
         params_json=json.dumps(params) if params is not None else None,
+        trigger=trigger,
     )
     db.add(job)
     db.commit()
@@ -159,9 +194,11 @@ async def _run_bound_job(db: DBSession, job: Job) -> None:
         logger.error("no handler registered for job type")
         return
 
+    ctx = JobContext(job_id, db)
     try:
-        await handler(JobContext(job_id, db))
+        await handler(ctx)
     except Exception as exc:
+        db.rollback()
         job = db.get(Job, job_id)
         job.status = "failed"
         job.error_text = f"{exc}\n\n{traceback.format_exc()}"
@@ -169,16 +206,23 @@ async def _run_bound_job(db: DBSession, job: Job) -> None:
         job.finished_at = utcnow()
         db.commit()
         logger.exception("job failed", durationMs=duration_ms())
+        record_activity(
+            db,
+            "job_failed",
+            f"{job_label(job.type)} failed: {describe_error(exc)}",
+            entity=("job", job_id),
+            data={"jobType": job.type, "trigger": job.trigger, "runId": job_id},
+        )
         return
 
     job = db.get(Job, job_id)
-    job.status = "done"
+    job.status = "partial" if ctx.partial else "done"
     if job.progress_total:
         job.progress_current = job.progress_total
     job.current_item = None
     job.finished_at = utcnow()
     db.commit()
-    logger.info("job done", durationMs=duration_ms())
+    logger.info("job done", status=job.status, durationMs=duration_ms())
 
 
 async def _worker_loop(queue: asyncio.Queue[int]) -> None:

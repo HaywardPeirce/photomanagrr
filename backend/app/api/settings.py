@@ -8,8 +8,8 @@ from sqlalchemy.orm import Session as DBSession
 
 from app.config import get_settings
 from app.db.session import get_db
-from app.models import AppLog, AppSettings, Job, LibraryRoot
-from app.schemas.app_log import AppLogOut
+from app.models import AppSettings, Derivative, Job, LibraryRoot
+from app.schemas.convert import ConvertFormat
 from app.schemas.job import JobOut
 from app.schemas.library_root import LibraryRootOut
 from app.schemas.plex import (
@@ -18,7 +18,14 @@ from app.schemas.plex import (
     PlexSettingsUpdate,
     PlexTestResult,
 )
-from app.services import job_queue, plex_service, settings_service, storage_service
+from app.services import (
+    job_queue,
+    metadata_service,
+    plex_service,
+    settings_service,
+    storage_service,
+)
+from app.services.activity import record_activity
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -29,7 +36,7 @@ class ConversionDefaultsOut(BaseModel):
 
 
 class ConversionDefaultsUpdate(BaseModel):
-    default_convert_format: str | None = None
+    default_convert_format: ConvertFormat | None = None
     default_convert_quality: int | None = Field(default=None, ge=1, le=100)
 
 
@@ -86,11 +93,7 @@ def get_plex_settings(db: DBSession = Depends(get_db)) -> dict:
 @router.patch("/plex", response_model=PlexSettingsOut)
 def update_plex_settings(payload: PlexSettingsUpdate, db: DBSession = Depends(get_db)) -> dict:
     settings = settings_service.get_app_settings(db)
-    data = payload.model_dump(exclude_unset=True)
-    for field, value in data.items():
-        setattr(settings, field, value)
-    db.commit()
-    db.refresh(settings)
+    _apply_settings(db, settings, payload.model_dump(exclude_unset=True), "Plex")
     return _plex_settings_out(settings)
 
 
@@ -126,6 +129,7 @@ def trigger_plex_refresh(db: DBSession = Depends(get_db)) -> dict:
     ok = plex_service.refresh_section(
         settings.plex_base_url, settings.plex_token, settings.plex_section_id
     )
+    plex_service.record_plex_refresh(db, ok, settings.plex_section_id, trigger="manual")
     return {"ok": ok}
 
 
@@ -139,12 +143,63 @@ def update_conversion_defaults(
     payload: ConversionDefaultsUpdate, db: DBSession = Depends(get_db)
 ) -> AppSettings:
     settings = settings_service.get_app_settings(db)
-    data = payload.model_dump(exclude_unset=True)
+    _apply_settings(db, settings, payload.model_dump(exclude_unset=True), "Conversion defaults")
+    return settings
+
+
+class BackgroundSettingsOut(BaseModel):
+    activity_retention_days: int
+    nightly_rescan_enabled: bool
+
+
+class BackgroundSettingsUpdate(BaseModel):
+    activity_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    nightly_rescan_enabled: bool | None = None
+
+
+@router.get("/background", response_model=BackgroundSettingsOut)
+def get_background_settings(db: DBSession = Depends(get_db)) -> AppSettings:
+    return settings_service.get_app_settings(db)
+
+
+@router.patch("/background", response_model=BackgroundSettingsOut)
+def update_background_settings(
+    payload: BackgroundSettingsUpdate, db: DBSession = Depends(get_db)
+) -> AppSettings:
+    settings = settings_service.get_app_settings(db)
+    _apply_settings(db, settings, payload.model_dump(exclude_unset=True), "Background task")
+    return settings
+
+
+# Never written to the activity log, even masked.
+_SECRET_FIELDS = {"plex_token"}
+
+
+def _apply_settings(db: DBSession, settings: AppSettings, data: dict, section: str) -> None:
+    changes = {
+        field: {"from": getattr(settings, field), "to": value}
+        for field, value in data.items()
+        if getattr(settings, field) != value
+    }
     for field, value in data.items():
         setattr(settings, field, value)
     db.commit()
     db.refresh(settings)
-    return settings
+    if not changes:
+        return
+    labels = ", ".join(field.replace("_", " ") for field in changes)
+    record_activity(
+        db,
+        "settings_changed",
+        f"{section} settings changed: {labels}",
+        data={
+            "section": section,
+            "changes": {
+                field: ({"changed": True} if field in _SECRET_FIELDS else change)
+                for field, change in changes.items()
+            },
+        },
+    )
 
 
 @router.get("/backup/database")
@@ -169,18 +224,23 @@ def purge_unused_derivatives(db: DBSession = Depends(get_db)) -> Job:
     return job_queue.enqueue_job(db, "purge_derivatives", dedupe=True)
 
 
+@router.post("/storage/write-metadata", response_model=JobOut)
+def write_metadata_to_copies(db: DBSession = Depends(get_db)) -> Job:
+    """Writes current details into every existing converted copy -- for
+    copies made before metadata was embedded, or to repair them."""
+    photo_ids = sorted(
+        {
+            photo_id
+            for (photo_id,) in db.query(Derivative.photo_id).filter(
+                Derivative.kind.in_(metadata_service.VIEWABLE_KINDS)
+            )
+        }
+    )
+    return job_queue.enqueue_job(
+        db, "metadata_sync", target_type="library", dedupe=True, params={"photo_ids": photo_ids}
+    )
+
+
 @router.post("/storage/regenerate-thumbnails", response_model=JobOut)
 def regenerate_thumbnails(db: DBSession = Depends(get_db)) -> Job:
     return job_queue.enqueue_job(db, "thumbnail_regen", dedupe=True)
-
-
-@router.get("/logs", response_model=list[AppLogOut])
-def list_app_logs(
-    level: str | None = None,
-    limit: int = 200,
-    db: DBSession = Depends(get_db),
-) -> list[AppLog]:
-    query = db.query(AppLog)
-    if level:
-        query = query.filter(AppLog.level == level.upper())
-    return query.order_by(AppLog.created_at.desc()).limit(min(limit, 1000)).all()

@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { RotateCcw } from 'lucide-react'
 import { derivativeFileUrl, editPhoto } from '../api/client'
 import { useJobTrigger } from '../lib/useJobs'
+import { EntityActivity } from './ActivityList'
 import { parseServerDate } from '../lib/serverDate'
 
 interface DerivativeRecord {
@@ -79,51 +80,57 @@ export function PhotoHistoryTab({ photoId }: PhotoHistoryTabProps) {
 
   const derivatives = (allDerivatives ?? []).filter((d) => HISTORY_KINDS.has(d.kind))
 
-  if (derivatives.length === 0) {
-    return (
-      <p className="text-sm text-gray-400">
-        No derivatives yet — convert or edit this photo to see its history here.
-      </p>
-    )
-  }
-
   const isRestoring = restore.isActive
 
   return (
-    <div className="space-y-2.5">
-      {derivatives.map((d) => (
-        <div
-          key={d.id}
-          className={`flex items-center gap-3 rounded-xl border p-2.5 ${
-            d.is_current_viewable
-              ? 'border-blue-400'
-              : 'border-gray-200 dark:border-gray-800'
-          }`}
-        >
-          <img src={derivativeFileUrl(d.id)} alt="" className="h-12 w-12 rounded-lg object-cover" />
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-xs font-medium capitalize text-gray-900 dark:text-gray-100">
-              {d.kind.replace('_', ' ')}
-              {d.is_current_viewable && (
-                <span className="ml-1 text-blue-600 dark:text-blue-400">(current)</span>
-              )}
-            </p>
-            <p className="truncate text-xs text-gray-500">{summarizeOps(d.ops_json) || '—'}</p>
-            <p className="text-xs text-gray-400">{parseServerDate(d.created_at).toLocaleString()}</p>
+    <div className="space-y-6">
+      <div>
+        <span className="mb-2.5 block text-xs font-medium uppercase tracking-wide text-gray-500">
+          Versions
+        </span>
+        {derivatives.length === 0 ? (
+          <p className="text-sm text-gray-400">
+            No derivatives yet — convert or edit this photo to see its history here.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {derivatives.map((d) => (
+              <div
+                key={d.id}
+                className={`flex items-center gap-3 rounded-xl border p-2.5 ${
+                  d.is_current_viewable
+                    ? 'border-blue-400'
+                    : 'border-gray-200 dark:border-gray-800'
+                }`}
+              >
+                <img src={derivativeFileUrl(d.id)} alt="" className="h-12 w-12 rounded-lg object-cover" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-medium capitalize text-gray-900 dark:text-gray-100">
+                    {d.kind.replace('_', ' ')}
+                    {d.is_current_viewable && (
+                      <span className="ml-1 text-blue-600 dark:text-blue-400">(current)</span>
+                    )}
+                  </p>
+                  <p className="truncate text-xs text-gray-500">{summarizeOps(d.ops_json) || '—'}</p>
+                  <p className="text-xs text-gray-400">{parseServerDate(d.created_at).toLocaleString()}</p>
+                </div>
+                {!d.is_current_viewable && (
+                  <button
+                    type="button"
+                    disabled={isRestoring}
+                    onClick={() => startRestore(d.id)}
+                    className="flex shrink-0 items-center gap-1.5 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs font-medium hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
+                  >
+                    <RotateCcw className="h-3 w-3" strokeWidth={2} />
+                    {restoringId === d.id ? 'Restoring…' : 'Restore'}
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
-          {!d.is_current_viewable && (
-            <button
-              type="button"
-              disabled={isRestoring}
-              onClick={() => startRestore(d.id)}
-              className="flex shrink-0 items-center gap-1.5 rounded-lg border border-gray-300 px-2.5 py-1.5 text-xs font-medium hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:hover:bg-gray-800"
-            >
-              <RotateCcw className="h-3 w-3" strokeWidth={2} />
-              {restoringId === d.id ? 'Restoring…' : 'Restore'}
-            </button>
-          )}
-        </div>
-      ))}
+        )}
+      </div>
+      <EntityActivity entityType="photo" entityId={photoId} />
     </div>
   )
 }

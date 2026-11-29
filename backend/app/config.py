@@ -13,7 +13,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # no-op there (load_dotenv never overrides an already-set os.environ value) --
 # it only matters for the LIBRARY_ROOT_* lookup below, which reads raw
 # os.environ rather than going through pydantic-settings' own .env parsing.
-load_dotenv()
+# The test suite sets PHOTOMANAGRR_IGNORE_DOTENV=1 so it never picks up a dev
+# machine's real library roots (tests must only touch temp directories).
+_IGNORE_DOTENV = os.environ.get("PHOTOMANAGRR_IGNORE_DOTENV") == "1"
+if not _IGNORE_DOTENV:
+    load_dotenv()
 
 _ROOT_ENV_RE = re.compile(r"^LIBRARY_ROOT_(?P<key>[A-Z0-9_]+)_CONTAINER_PATH$")
 
@@ -26,7 +30,7 @@ class LibraryRootConfig:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=None if _IGNORE_DOTENV else ".env", extra="ignore")
 
     database_path: str = "/data/photomanagrr.sqlite"
     # Host directory shared with the Plex container (e.g. a subfolder of an

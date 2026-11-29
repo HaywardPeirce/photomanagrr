@@ -31,9 +31,16 @@ def _add_job(**fields) -> int:
 
 
 class _RecordingCtx:
+    job_id = None
+    trigger = "manual"
+
     def __init__(self):
         self.progress = []
         self.summary = None
+        self.partial = False
+
+    def mark_partial(self) -> None:
+        self.partial = True
 
     def log(self, text: str) -> None:
         pass
@@ -117,7 +124,9 @@ def test_scan_reports_summary_and_current_item(tmp_path):
         root = db.get(LibraryRoot, root_id)
         ctx = _RecordingCtx()
         scan_library_root(db, root, ctx)
-        assert ctx.summary == "1 new, 1 skipped"
+        # An unreadable file isn't a deliberate skip: it makes the scan partial.
+        assert ctx.summary == "1 new, 1 unreadable"
+        assert ctx.partial
         assert ctx.progress[-1] == (2, 2, None)
 
         (tmp_path / "broken.jpg").unlink()

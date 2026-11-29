@@ -9,6 +9,7 @@ class JobOut(BaseModel):
     id: int
     type: str
     status: str
+    trigger: str
     target_type: str | None
     target_id: int | None
     progress_current: int

@@ -1,6 +1,3 @@
-from app.db.session import SessionLocal
-
-
 def test_get_media_paths(client):
     response = client.get("/api/settings/media-paths")
     assert response.status_code == 200
@@ -28,6 +25,13 @@ def test_update_conversion_defaults(client):
     assert body["default_convert_quality"] == 70
 
 
+def test_update_conversion_defaults_unknown_format_rejected(client):
+    response = client.patch(
+        "/api/settings/conversion-defaults", json={"default_convert_format": "bogus"}
+    )
+    assert response.status_code == 422
+
+
 def test_update_conversion_defaults_quality_out_of_range_rejected(client):
     response = client.patch(
         "/api/settings/conversion-defaults", json={"default_convert_quality": 150}
@@ -50,7 +54,7 @@ def test_storage_summary_empty_library(client):
     # reset per-test the way the DB is), so it isn't necessarily 0 here --
     # what's actually test-isolated is the DB-backed counts/orphan count.
     assert isinstance(body["derivatives_bytes"], int)
-    assert body["orphaned_derivative_count"] == 0
+    assert body["orphaned_file_count"] == 0
     assert set(body["derivative_counts"].keys()) == {
         "thumbnail",
         "preview",
@@ -70,27 +74,3 @@ def test_regenerate_thumbnails_enqueues_job(client):
     response = client.post("/api/settings/storage/regenerate-thumbnails")
     assert response.status_code == 200
     assert response.json()["type"] == "thumbnail_regen"
-
-
-def test_list_app_logs_empty(client):
-    response = client.get("/api/settings/logs")
-    assert response.status_code == 200
-    assert response.json() == []
-
-
-def test_list_app_logs_filters_by_level(client):
-    from app.models import AppLog
-
-    db = SessionLocal()
-    try:
-        db.add(AppLog(level="ERROR", logger="test", message="boom"))
-        db.add(AppLog(level="WARNING", logger="test", message="careful"))
-        db.commit()
-    finally:
-        db.close()
-
-    response = client.get("/api/settings/logs", params={"level": "error"})
-    assert response.status_code == 200
-    body = response.json()
-    assert len(body) == 1
-    assert body[0]["message"] == "boom"

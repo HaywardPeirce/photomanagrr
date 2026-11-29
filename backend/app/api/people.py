@@ -5,6 +5,8 @@ from sqlalchemy.orm import Session as DBSession
 from app.db.session import get_db
 from app.models import Album, AlbumPhoto, Person, Photo, PhotoPerson
 from app.schemas.person import PersonDetailOut, PersonOut
+from app.services import metadata_service
+from app.services.activity import record_activity
 
 router = APIRouter(prefix="/people", tags=["people"])
 
@@ -34,6 +36,7 @@ def create_person(payload: PersonCreateRequest, db: DBSession = Depends(get_db))
     db.add(person)
     db.commit()
     db.refresh(person)
+    record_activity(db, "person_created", f"Added {person.name}", entity=("person", person.id))
     return person
 
 
@@ -46,7 +49,7 @@ def get_person(person_id: int, db: DBSession = Depends(get_db)) -> dict:
     photo_count = (
         db.query(Photo)
         .join(PhotoPerson, PhotoPerson.photo_id == Photo.id)
-        .filter(PhotoPerson.person_id == person_id, ~Photo.is_missing)
+        .filter(PhotoPerson.person_id == person_id, Photo.processing_status != "ignored")
         .count()
     )
     albums = (
@@ -75,10 +78,26 @@ def update_person(
     if person is None:
         raise HTTPException(status_code=404, detail="Person not found")
     data = payload.model_dump(exclude_unset=True)
+    changes = {
+        field: {"from": getattr(person, field), "to": value}
+        for field, value in data.items()
+        if getattr(person, field) != value
+    }
     for field, value in data.items():
         setattr(person, field, value)
     db.commit()
     db.refresh(person)
+    if changes:
+        message = (
+            f"Renamed {changes['name']['from']} to {person.name}"
+            if "name" in changes
+            else f"Changed {person.name}'s notes"
+        )
+        record_activity(
+            db, "person_updated", message, entity=("person", person.id), data={"changes": changes}
+        )
+        if "name" in changes:
+            metadata_service.queue_sync(db, _photo_ids_of(db, person.id))
     return person
 
 
@@ -120,4 +139,19 @@ def merge_person(
     source.merged_into_id = target.id
     db.commit()
     db.refresh(target)
+    record_activity(
+        db,
+        "person_merged",
+        f"Merged {source.name} into {target.name} ({len(source_pairings)} photo tag(s) moved)",
+        entity=("person", target.id),
+        data={"personIds": [source.id], "photoTagsMoved": len(source_pairings)},
+    )
+    metadata_service.queue_sync(db, _photo_ids_of(db, target.id))
     return target
+
+
+def _photo_ids_of(db: DBSession, person_id: int) -> list[int]:
+    return [
+        photo_id
+        for (photo_id,) in db.query(PhotoPerson.photo_id).filter(PhotoPerson.person_id == person_id)
+    ]

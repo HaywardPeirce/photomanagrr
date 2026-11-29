@@ -39,7 +39,7 @@ def _make_album(name="Vacation", mode="tool_only"):
     try:
         album = Album(name=name, mode=mode)
         if mode == "plex_visible":
-            album.export_slug = album_export_service.generate_export_slug(name)
+            album.export_slug = album_export_service.folder_name_for(db, name, None)
         db.add(album)
         db.commit()
         db.refresh(album)
@@ -117,29 +117,44 @@ def test_unexport_photo_removes_symlink(tmp_path):
         db.close()
 
 
-def test_rename_album_does_not_move_export_folder(tmp_path):
+def test_rename_moves_the_plex_folder_and_links_still_resolve(client, tmp_path):
     photo_id = _make_photo(tmp_path)
     album_id = _make_album(name="Original Name", mode="plex_visible")
 
     db = SessionLocal()
     try:
         album = db.get(Album, album_id)
-        photo = db.get(Photo, photo_id)
         album_photo = AlbumPhoto(album_id=album_id, photo_id=photo_id, position=1)
         db.add(album_photo)
         db.commit()
-        album_export_service.export_photo_to_album(db, album, album_photo, photo)
-        original_dir = os.path.dirname(album_photo.exported_symlink_path)
-        original_slug = album.export_slug
+        album_export_service.export_photo_to_album(db, album, album_photo, db.get(Photo, photo_id))
+        old_dir = os.path.dirname(album_photo.exported_symlink_path)
+        assert os.path.basename(old_dir) == "Original Name"
+    finally:
+        db.close()
 
-        # Renaming only changes the DB name -- export_slug (and thus the
-        # on-disk folder) must never change, or the symlink would orphan.
-        album.name = "Renamed Vacation Photos"
-        db.commit()
+    client.patch(f"/api/albums/{album_id}", json={"name": "Lake trip: 1974"})
 
-        assert album.export_slug == original_slug
-        assert os.path.isdir(original_dir)
-        assert os.path.lexists(album_photo.exported_symlink_path)
+    db = SessionLocal()
+    try:
+        album = db.get(Album, album_id)
+        album_photo = db.get(AlbumPhoto, (album_id, photo_id))
+        # Plex shows the folder name; unsafe characters become spaces.
+        assert album.export_slug == "Lake trip 1974"
+        assert not os.path.exists(old_dir)
+        assert os.path.dirname(album_photo.exported_symlink_path).endswith("Lake trip 1974")
+        # os.path.exists follows the symlink: the relative target still resolves.
+        assert os.path.exists(album_photo.exported_symlink_path)
+    finally:
+        db.close()
+
+
+def test_folder_names_are_unique_ignoring_case():
+    _make_album(name="Trips", mode="plex_visible")
+    db = SessionLocal()
+    try:
+        assert album_export_service.folder_name_for(db, "trips", None) == "trips (2)"
+        assert album_export_service.folder_name_for(db, "../..", None) == "Album"
     finally:
         db.close()
 

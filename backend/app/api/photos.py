@@ -17,7 +17,18 @@ from app.schemas.photo import (
     PhotoUpdateRequest,
     RegionIn,
 )
-from app.services import conversion_service, job_queue, settings_service
+from app.services import conversion_service, job_queue, metadata_service, settings_service
+from app.services.activity import record_activity
+
+# Photo fields that are written into converted copies' metadata.
+_EMBEDDED_FIELDS = {
+    "capture_date",
+    "location_city",
+    "location_country",
+    "location_lat",
+    "location_lng",
+    "notes",
+}
 from app.services.album_presentation import attach_album_presentation
 from app.services.photo_presentation import (
     apply_photo_filters,
@@ -47,7 +58,7 @@ def list_photos(
     tag: str | None = None,
     location: str | None = None,
     sort: str | None = None,
-    include_missing: bool = False,
+    include_missing: bool = True,
     page: int = Query(1, ge=1),
     page_size: int = Query(60, ge=1, le=500),
     db: DBSession = Depends(get_db),
@@ -55,6 +66,9 @@ def list_photos(
     query = db.query(Photo)
     if library_root_id is not None:
         query = query.filter(Photo.library_root_id == library_root_id)
+    # Photos whose original is gone stay visible (flagged in the UI); files
+    # the scan now ignores never show.
+    query = query.filter(Photo.processing_status != "ignored")
     if not include_missing:
         query = query.filter(~Photo.is_missing)
     query = apply_photo_filters(
@@ -151,7 +165,50 @@ def bulk_tag_photos(payload: BulkTagRequest, db: DBSession = Depends(get_db)) ->
             )
 
     db.commit()
+    if photos:
+        _record_bulk_edit(db, payload, [p.id for p in photos], people_to_add)
+        metadata_service.queue_sync(db, [p.id for p in photos])
     return {"updated": len(photos)}
+
+
+def _record_bulk_edit(
+    db: DBSession, payload: BulkTagRequest, photo_ids: list[int], people_added: list[Person]
+) -> None:
+    parts = []
+    if payload.add_tags:
+        parts.append(f"added tags {', '.join(payload.add_tags)}")
+    if payload.remove_tags:
+        parts.append(f"removed tags {', '.join(payload.remove_tags)}")
+    if people_added:
+        parts.append(f"tagged {', '.join(p.name for p in people_added)}")
+    if payload.remove_people:
+        parts.append(f"untagged {len(payload.remove_people)} person(s)")
+    if any(
+        v is not None
+        for v in (
+            payload.location_city,
+            payload.location_country,
+            payload.location_lat,
+            payload.location_lng,
+        )
+    ):
+        parts.append("set the location")
+    if payload.notes_append:
+        parts.append("added a note")
+    if not parts:
+        return
+    action = "photo_tagged" if payload.add_tags or payload.remove_tags else "photo_updated"
+    record_activity(
+        db,
+        action,
+        f"{len(photo_ids)} photo(s): " + "; ".join(parts),
+        data={
+            "photoIds": photo_ids,
+            "personIds": [p.id for p in people_added] + list(payload.remove_people),
+            "addTags": payload.add_tags,
+            "removeTags": payload.remove_tags,
+        },
+    )
 
 
 @router.get("/{photo_id}", response_model=PhotoDetailOut)
@@ -168,12 +225,28 @@ def update_photo(
 ) -> Photo:
     photo = _get_photo_or_404(db, photo_id)
     data = payload.model_dump(exclude_unset=True)
+    changes = {
+        field: {"from": getattr(photo, field), "to": value}
+        for field, value in data.items()
+        if getattr(photo, field) != value
+    }
     if "capture_date" in data:
         photo.capture_date_source = "manual"
     for field, value in data.items():
         setattr(photo, field, value)
     db.commit()
     db.refresh(photo)
+    if changes:
+        labels = ", ".join(field.replace("_", " ") for field in changes)
+        record_activity(
+            db,
+            "photo_updated",
+            f"Changed {labels}",
+            entity=("photo", photo.id),
+            data={"changes": changes},
+        )
+        if changes.keys() & _EMBEDDED_FIELDS:
+            metadata_service.queue_sync(db, [photo.id])
     attach_derivative_ids(db, [photo])
     attach_people(db, [photo])
     return photo
@@ -205,6 +278,7 @@ def add_tag_to_photo(photo_id: int, tag_name: str, db: DBSession = Depends(get_d
     if tag not in photo.tags:
         photo.tags.append(tag)
         db.commit()
+        record_activity(db, "photo_tagged", f'Added tag "{tag_name}"', entity=("photo", photo.id))
     db.refresh(photo)
     attach_derivative_ids(db, [photo])
     attach_people(db, [photo])
@@ -214,8 +288,13 @@ def add_tag_to_photo(photo_id: int, tag_name: str, db: DBSession = Depends(get_d
 @router.delete("/{photo_id}/tags/{tag_name}", response_model=PhotoDetailOut)
 def remove_tag_from_photo(photo_id: int, tag_name: str, db: DBSession = Depends(get_db)) -> Photo:
     photo = _get_photo_or_404(db, photo_id)
+    had_tag = any(t.name == tag_name for t in photo.tags)
     photo.tags = [t for t in photo.tags if t.name != tag_name]
     db.commit()
+    if had_tag:
+        record_activity(
+            db, "photo_untagged", f'Removed tag "{tag_name}"', entity=("photo", photo.id)
+        )
     db.refresh(photo)
     attach_derivative_ids(db, [photo])
     attach_people(db, [photo])
@@ -238,6 +317,7 @@ def add_person_to_photo(
     if person is None:
         raise HTTPException(status_code=404, detail="Person not found")
     pairing = db.get(PhotoPerson, (photo_id, person_id))
+    is_new = pairing is None
     if pairing is None:
         pairing = PhotoPerson(photo_id=photo_id, person_id=person_id)
         db.add(pairing)
@@ -245,6 +325,20 @@ def add_person_to_photo(
         pairing.region_x, pairing.region_y = region.x, region.y
         pairing.region_w, pairing.region_h = region.w, region.h
     db.commit()
+    if is_new or region is not None:
+        if is_new:
+            message = f"Tagged {person.name}" + (" with a face box" if region else "")
+        else:
+            message = f"Moved {person.name}'s face box"
+        record_activity(
+            db,
+            "photo_person_added",
+            message,
+            entity=("photo", photo.id),
+            data={"personId": person.id},
+        )
+        if is_new:
+            metadata_service.queue_sync(db, [photo.id])
     attach_derivative_ids(db, [photo])
     attach_people(db, [photo])
     return photo
@@ -259,6 +353,15 @@ def remove_person_from_photo(
     if pairing is not None:
         db.delete(pairing)
         db.commit()
+        person = db.get(Person, person_id)
+        record_activity(
+            db,
+            "photo_person_removed",
+            f"Untagged {person.name if person else f'person #{person_id}'}",
+            entity=("photo", photo.id),
+            data={"personId": person_id},
+        )
+        metadata_service.queue_sync(db, [photo.id])
     attach_derivative_ids(db, [photo])
     attach_people(db, [photo])
     return photo
@@ -275,6 +378,14 @@ def clear_person_region(photo_id: int, person_id: int, db: DBSession = Depends(g
         raise HTTPException(status_code=404, detail="Person is not tagged on this photo")
     pairing.region_x = pairing.region_y = pairing.region_w = pairing.region_h = None
     db.commit()
+    person = db.get(Person, person_id)
+    record_activity(
+        db,
+        "photo_person_removed",
+        f"Removed {person.name if person else f'person #{person_id}'}'s face box",
+        entity=("photo", photo.id),
+        data={"personId": person_id, "regionOnly": True},
+    )
     attach_derivative_ids(db, [photo])
     attach_people(db, [photo])
     return photo

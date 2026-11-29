@@ -75,7 +75,10 @@ Don't expose this container's port to the public internet.
 ```bash
 make install   # uv sync (backend) + npm install (frontend)
 make dev       # uvicorn --reload + vite dev server, concurrently
+make check     # ruff + pytest (backend), tsc + oxlint (frontend)
 ```
+
+A change isn't done until `make check` passes.
 
 `make dev` reads `backend/.env` the same way the container does — the app
 loads it into the process environment on startup, so library roots defined
@@ -86,11 +89,23 @@ there are picked up without any extra export step.
 ### Scanning
 
 A scan walks a library root's read-only mount, hashes each file (sha256),
-and upserts a `photos` row per file. Re-scanning is cheap: files with an
-unchanged hash are skipped. A file that disappears from disk is flagged
-`is_missing` rather than deleted from the database — the row (tags, people,
+and upserts a `photos` row per file. Re-scanning is cheap: a file whose
+size and modified time match the last scan is skipped without being read
+again, and one with an unchanged hash isn't re-imported. A file that
+disappears from disk is flagged `is_missing` rather than deleted from the
+database — the row (tags, people,
 album membership, edit history) survives even if the original goes away,
-and reappears automatically if the file comes back.
+and reappears automatically if the file comes back. A previously imported
+file that the scan now ignores (e.g. a macOS `._` metadata file) is marked
+ignored rather than missing.
+
+Scans run from Settings > Library, or every night at 03:00 if "Rescan the
+library every night" is on in Settings > Background tasks (set `TZ` in
+`.env` so that's your local 03:00). Each step of an import — found,
+metadata read, matched, converted, saved — is recorded in the activity log;
+see [NOTES.md](NOTES.md) for how they map to the standard pipeline stages.
+Photos that fail are listed under **Needs attention** on the Jobs page,
+with a plain-language reason and a Retry button.
 
 ### Conversion (archival → viewable)
 
@@ -120,7 +135,7 @@ is always rendered server-side at full precision.
 Albums are either **tool-only** (organizational, visible only inside
 photomanagrr) or **Plex-visible**. Making an album Plex-visible exports it
 as a folder of symlinks under
-`$FAMILY_MEDIA_CONTAINER_PATH/photomanagrr/plex-export/albums/<slug>/`,
+`$FAMILY_MEDIA_CONTAINER_PATH/photomanagrr/plex-export/albums/<album name>/`,
 each symlink pointing at the photo's current viewable derivative in
 `.../photomanagrr/derivatives/`. Because both directories live under the
 same host path that's already mounted into your Plex container, Plex picks
@@ -134,9 +149,25 @@ absolute paths inside their own filesystems. A relative symlink resolves
 correctly regardless of what either container calls the parent directory;
 an absolute one would silently break.
 
-An album's on-disk export folder name (`export_slug`) is assigned once,
-at creation, and never changes — renaming the album in the UI only updates
-its display name, so renames can never orphan the Plex-visible symlinks.
+Plex shows a folder's name as the album name, so the folder is named after
+the album (made filesystem-safe, with " (2)" added if two albums would
+clash). Renaming a Plex album renames its folder; the symlinks inside are
+relative to the folder, so they keep working. Plex may treat the renamed
+folder as a new album, so anything set on it inside Plex is lost. Turning
+Plex off for an album, or deleting it, removes its folder (both ask first).
+
+Converted copies carry the original's metadata (EXIF, IPTC, XMP, GPS) plus
+photomanagrr's own details: date taken (when it came from the file or you
+set it — a file's modified time is never written as a date taken),
+location, notes as the description, and tags and people as keywords. Plex
+reads these for dates and tags. Changing a photo's details rewrites its
+copies' metadata in the background; originals are never written to. Copies
+made before this existed can be updated from Settings > Storage > "Write
+details into converted copies".
+
+A photo whose original disappears keeps its row, converted copy and album
+memberships (including in Plex), and shows an "Original missing" badge in
+the Library.
 
 Re-editing a photo automatically re-points every album's symlink for that
 photo at the new current derivative — you don't need to re-export
@@ -183,19 +214,25 @@ your backup, start the container again.
 - **RAW/HEIC files fail to decode**: `rawpy` and `pillow-heif` ship their
   own bundled native libraries in their wheels, so this is unlikely to be a
   missing-system-package issue (unlike `exiftool`, which is the one real
-  apt dependency). Check the job's error detail in Jobs / Settings >
-  Background tasks for the actual decode error.
+  apt dependency). The photo is listed under Needs attention on the Jobs
+  page; its activity entry has the actual decode error.
 - **Plex doesn't show a new album**: confirm `FAMILY_MEDIA_HOST_PATH` in
   `.env` really is the same host directory (or a parent of it) that's
   mounted into your Plex container — if it's a different path entirely,
   Plex has no way to see the exported symlinks no matter how correct the
   album export is. Also check Plex's own library scan interval, or trigger
   one manually from Settings > Plex > "Refresh Plex now".
-- **App logs**: Settings > App logs shows application-level
-  warnings/errors (config problems, unexpected failures). Per-job progress
-  and errors (a specific conversion or export failing) are in Jobs /
-  Settings > Background tasks instead — the two are intentionally
-  separate views.
+- **Logs page**: *Activity* (`/logs`) is the readable history — imports,
+  edits, album and settings changes, failures — filterable by level,
+  category, action, import stage/outcome and text, and linkable (e.g.
+  `/logs?runId=12` for one job's run). Photos, albums and people show their
+  own recent activity too. It's kept for 90 days by default (Settings >
+  Background tasks). *App logs* (`/logs/app`) shows the server's last 2,000
+  raw log lines, also readable at `GET /api/system/logs?level=&module=`
+  without shell access.
+- **Scheduled tasks**: Settings > Background tasks shows each task's
+  schedule, next run, last result and duration, with Run now. The same
+  status is at `GET /api/system/scheduled-tasks`.
 - **Container logs**: `docker compose logs app` has everything — one JSON
   line per event with `level`, `module`, and fields like `reqId` (also
   returned to the browser as the `X-Request-ID` response header), `job` /

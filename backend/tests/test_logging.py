@@ -5,11 +5,9 @@ import logging
 import httpx
 import pytest
 
-from app.db.session import SessionLocal
+from app.log_buffer import RingBufferHandler, buffer_handler
 from app.logging_setup import build_formatter, get_logger
-from app.models import AppLog
 from app.services import job_queue
-from app.services.log_service import DBLogHandler
 from app.services.plex_service import _describe
 
 
@@ -31,8 +29,8 @@ def captured_logs():
 
 def test_startup_migrations_keep_app_logging(client):
     # Regression: alembic/env.py's fileConfig() used to replace the root
-    # handlers (dropping DBLogHandler) and disable every existing logger.
-    assert any(isinstance(h, DBLogHandler) for h in logging.getLogger().handlers)
+    # handlers and disable every existing logger.
+    assert buffer_handler in logging.getLogger().handlers
     assert not logging.getLogger(job_queue.__name__).disabled
 
 
@@ -75,18 +73,6 @@ def test_request_logging(client, captured_logs):
     assert isinstance(requests[0]["durationMs"], float)
 
 
-def test_db_log_handler_renders_fields(client):
-    get_logger("app.services.example").warning("disk low", freeMb=12)
-    db = SessionLocal()
-    try:
-        row = db.query(AppLog).one()
-    finally:
-        db.close()
-    assert row.level == "WARNING"
-    assert row.logger == "app.services.example"
-    assert row.message == "disk low freeMb=12"
-
-
 def test_describe_http_error_strips_query_and_trims_body():
     request = httpx.Request("GET", "http://plex:32400/library/sections/1/refresh?X-Plex-Token=s")
     response = httpx.Response(401, request=request, text="x" * 2000)
@@ -122,17 +108,65 @@ def test_worker_crash_requests_shutdown_but_stop_does_not(monkeypatch, captured_
     assert [e["level"] for e in captured_logs() if e["event"] == "job worker crashed"] == ["fatal"]
 
 
-def test_db_log_handler_renders_exceptions(client):
+@pytest.fixture
+def clean_buffer():
+    buffer_handler.clear()
+    yield buffer_handler
+    buffer_handler.clear()
+
+
+def test_buffer_keeps_structured_redacted_entries(clean_buffer):
+    get_logger("app.services.example").warning("disk low", freeMb=12, token="abc123")
+    (entry,) = clean_buffer.entries()
+    assert entry["event"] == "disk low"
+    assert entry["module"] == "example"
+    assert entry["level"] == "warning"
+    assert entry["freeMb"] == 12
+    assert entry["token"] == "***"
+    assert isinstance(entry["seq"], int)
+    assert "timestamp" in entry
+
+
+def test_buffer_renders_exceptions_as_text(clean_buffer):
     try:
         raise ValueError("cannot identify image file")
     except ValueError:
         get_logger("app.services.job_queue").exception("job failed", jobId=7)
-    db = SessionLocal()
-    try:
-        message = db.query(AppLog).one().message
-    finally:
-        db.close()
-    first_line, _, traceback = message.partition("\n\n")
-    assert first_line == "job failed jobId=7 error=ValueError: cannot identify image file"
-    assert "exc_info" not in first_line
-    assert traceback.startswith("Traceback (most recent call last):")
+    (entry,) = clean_buffer.entries()
+    assert entry["jobId"] == 7
+    assert entry["exception"].startswith("Traceback (most recent call last):")
+    assert entry["exception"].rstrip().endswith("ValueError: cannot identify image file")
+    assert "exc_info" not in entry
+
+
+def test_buffer_is_capped_and_newest_first():
+    handler = RingBufferHandler(capacity=3)
+    handler.setFormatter(logging.Formatter('{"event": "%(message)s", "level": "info"}'))
+    for i in range(5):
+        handler.handle(logging.makeLogRecord({"msg": f"line {i}", "levelno": logging.INFO}))
+    assert [e["event"] for e in handler.entries()] == ["line 4", "line 3", "line 2"]
+    assert [e["seq"] for e in handler.entries(limit=2)] == [5, 4]
+
+
+def test_system_logs_endpoint_filters(client, clean_buffer):
+    log = get_logger("app.services.example")
+    log.info("routine")
+    log.warning("careful")
+    get_logger("app.services.other").error("boom")
+
+    # The test client's own httpx request lines land in the buffer too.
+    def events(**params):
+        body = client.get("/api/system/logs", params=params).json()
+        return [e["event"] for e in body if e["module"] in ("example", "other")]
+
+    assert events(level="warn") == ["boom", "careful"]
+
+    assert events(module="example") == ["careful", "routine"]
+    assert events(level="error", limit=1) == ["boom"]
+
+    assert client.get("/api/system/logs", params={"limit": 0}).status_code == 422
+
+
+def test_system_logs_polling_is_not_logged(client, clean_buffer):
+    client.get("/api/system/logs")
+    assert not [e for e in clean_buffer.entries() if e.get("path") == "/api/system/logs"]

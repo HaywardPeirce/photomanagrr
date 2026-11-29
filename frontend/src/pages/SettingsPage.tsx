@@ -8,7 +8,6 @@ import {
   HardDrive,
   ListChecks,
   RefreshCw,
-  ScrollText,
   type LucideIcon,
 } from 'lucide-react'
 import { getMediaPaths, listLibraryRoots, scanLibraryRoot, type LibraryRoot } from '../api/client'
@@ -17,12 +16,11 @@ import { useJobTrigger } from '../lib/useJobs'
 import { parseServerDate } from '../lib/serverDate'
 import { PlexSettings } from '../components/PlexSettings'
 import { ConversionDefaultsSettings } from '../components/ConversionDefaultsSettings'
-import { JobsTable } from '../components/JobsTable'
-import { AppLogsSettings } from '../components/AppLogsSettings'
+import { BackgroundTasksSettings } from '../components/BackgroundTasksSettings'
 import { StorageSettings } from '../components/StorageSettings'
 import { BackupSettings } from '../components/BackupSettings'
 
-const TABS = ['library', 'plex', 'conversion', 'background', 'logs', 'storage', 'backup'] as const
+const TABS = ['library', 'plex', 'conversion', 'background', 'storage', 'backup'] as const
 type SettingsTab = (typeof TABS)[number]
 
 const TAB_LABELS: Record<SettingsTab, string> = {
@@ -30,7 +28,6 @@ const TAB_LABELS: Record<SettingsTab, string> = {
   plex: 'Plex',
   conversion: 'Conversion defaults',
   background: 'Background tasks',
-  logs: 'App logs',
   storage: 'Storage',
   backup: 'Backup',
 }
@@ -40,7 +37,6 @@ const TAB_ICONS: Record<SettingsTab, LucideIcon> = {
   plex: Cast,
   conversion: RefreshCw,
   background: ListChecks,
-  logs: ScrollText,
   storage: HardDrive,
   backup: Database,
 }
@@ -84,15 +80,7 @@ export function SettingsPage() {
         )}
         {tab === 'plex' && <PlexSettings />}
         {tab === 'conversion' && <ConversionDefaultsSettings />}
-        {tab === 'background' && (
-          <div>
-            <h2 className="mb-4 text-lg font-semibold text-gray-900 dark:text-gray-100">
-              Background tasks
-            </h2>
-            <JobsTable />
-          </div>
-        )}
-        {tab === 'logs' && <AppLogsSettings />}
+        {tab === 'background' && <BackgroundTasksSettings />}
         {tab === 'storage' && <StorageSettings />}
         {tab === 'backup' && <BackupSettings />}
       </div>

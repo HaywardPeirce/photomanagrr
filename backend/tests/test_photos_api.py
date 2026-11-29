@@ -28,18 +28,18 @@ def _make_photo(**overrides):
         db.close()
 
 
-def test_list_photos_excludes_missing_by_default(client):
+def test_list_photos_shows_missing_originals_but_not_ignored_files(client):
     _make_photo(relative_path="visible.jpg", is_missing=False)
     _make_photo(relative_path="gone.jpg", is_missing=True)
+    _make_photo(relative_path="._junk.jpg", is_missing=True, processing_status="ignored")
 
-    response = client.get("/api/photos")
-    assert response.status_code == 200
-    body = response.json()
-    assert body["total"] == 1
-    assert body["items"][0]["relative_path"] == "visible.jpg"
+    body = client.get("/api/photos", params={"sort": "name"}).json()
+    by_path = {item["relative_path"]: item for item in body["items"]}
+    assert set(by_path) == {"visible.jpg", "gone.jpg"}
+    assert by_path["gone.jpg"]["is_missing"] is True
 
-    response = client.get("/api/photos", params={"include_missing": True})
-    assert response.json()["total"] == 2
+    response = client.get("/api/photos", params={"include_missing": False})
+    assert [i["relative_path"] for i in response.json()["items"]] == ["visible.jpg"]
 
 
 def test_list_photos_search_filters_by_path(client):

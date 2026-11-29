@@ -1,9 +1,12 @@
 import time
 
+import numpy as np
+import pytest
 from PIL import Image
 
 from app.db.session import SessionLocal
 from app.models import Job, LibraryRoot, Photo
+from app.services import image_service
 
 
 def _make_photo(tmp_path):
@@ -84,6 +87,35 @@ def test_bulk_convert_skips_unknown_photo_ids(client, tmp_path):
     assert response.status_code == 200
     jobs = response.json()
     assert len(jobs) == 1
+
+
+def test_convert_rejects_unknown_format(client, tmp_path):
+    # Regression: any format used to be accepted, encoded as AVIF and
+    # recorded under the bogus name.
+    photo_id = _make_photo(tmp_path)
+
+    single = client.post(f"/api/photos/{photo_id}/convert", json={"format": "bogus"})
+    bulk = client.post("/api/photos/bulk/convert", json={"photo_ids": [photo_id], "format": "PNG"})
+    assert single.status_code == 422
+    assert bulk.status_code == 422
+
+
+def test_convert_format_is_case_insensitive(client, tmp_path):
+    photo_id = _make_photo(tmp_path)
+
+    response = client.post(f"/api/photos/{photo_id}/convert", json={"format": "avif"})
+    assert response.status_code == 200
+    assert _wait_for_job_done(response.json()["id"]) == "done"
+    body = client.get(f"/api/photos/{photo_id}").json()
+    file_response = client.get(f"/api/derivatives/{body['current_derivative_id']}/file")
+    assert file_response.headers["content-type"] == "image/avif"
+
+
+def test_image_service_rejects_unknown_format():
+    with pytest.raises(ValueError, match="Unsupported output format"):
+        image_service.encode_image(np.zeros((2, 2, 3), dtype=np.uint8), "BOGUS", 90)
+    with pytest.raises(ValueError, match="Unsupported output format"):
+        image_service.extension_for_format("BOGUS")
 
 
 def test_derivative_file_404_for_unknown_id(client):

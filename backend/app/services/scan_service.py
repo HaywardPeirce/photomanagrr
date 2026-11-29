@@ -10,9 +10,16 @@ from typing import Protocol
 from sqlalchemy.orm import Session as DBSession
 
 from app.db.utcnow import utcnow
+from app.logging_setup import get_logger
 from app.models import LibraryRoot, Photo
 from app.services import exif_service
+from app.services.activity import record_ingest
 from app.services.conversion_service import set_processing_state
+from app.services.error_hints import describe_error
+
+logger = get_logger(__name__)
+
+_IGNORED_REASON = 'hidden files (like macOS "._" metadata files) aren\'t photos'
 
 SUPPORTED_EXTENSIONS = {
     ".jpg",
@@ -35,7 +42,12 @@ _COMMIT_EVERY = 50
 _PROGRESS_INTERVAL_SECONDS = 1.0
 
 
-class _ProgressLogger(Protocol):
+class _ScanContext(Protocol):
+    job_id: int
+
+    @property
+    def trigger(self) -> str: ...
+    def mark_partial(self) -> None: ...
     def log(self, text: str) -> None: ...
     def set_progress(self, current: int, total: int, current_item: str | None = None) -> None: ...
     def set_summary(self, summary: str) -> None: ...
@@ -50,8 +62,9 @@ def summarize_scan(counts: Counter) -> str:
             ("new", "new"),
             ("updated", "updated"),
             ("unchanged", "unchanged"),
-            ("skipped", "skipped"),
+            ("failed", "unreadable"),
             ("missing", "missing"),
+            ("ignored", "ignored"),
         )
         if counts[key]
     ]
@@ -79,12 +92,16 @@ def _iter_image_files(root_path: str) -> Iterator[str]:
 
 
 def scan_library_root(
-    db: DBSession, root: LibraryRoot, ctx: _ProgressLogger | None = None
+    db: DBSession, root: LibraryRoot, ctx: _ScanContext | None = None
 ) -> list[int]:
     """Walks a read-only library root, upserting `photos` rows keyed on
     (library_root_id, relative_path). Never deletes rows: a file that
     disappears gets flagged is_missing=True instead, so derivatives/tags/
     albums referencing it survive a temporarily-unmounted drive.
+
+    This is the detect/identify/match part of the import pipeline (stages in
+    NOTES.md); each stage is recorded through record_ingest. A file whose
+    size and mtime match the last scan is skipped without being re-read.
 
     Returns the ids of photos newly added or whose content changed this scan
     -- conversion (viewable/thumbnail/preview) is deliberately not done here;
@@ -94,6 +111,13 @@ def scan_library_root(
     def log(text: str) -> None:
         if ctx is not None:
             ctx.log(text)
+
+    run_id = ctx.job_id if ctx is not None else None
+    trigger = ctx.trigger if ctx is not None else "manual"
+    started = time.perf_counter()
+
+    def ingest(stage: str, outcome: str, message: str, **kwargs) -> None:
+        record_ingest(db, stage, outcome, message, run_id=run_id, trigger=trigger, **kwargs)
 
     if not os.path.isdir(root.container_path):
         raise RuntimeError(
@@ -124,22 +148,40 @@ def scan_library_root(
             ctx.set_progress(index - 1, total, relative_path)
             last_progress_at = time.monotonic()
 
+        photo = existing_by_path.get(relative_path)
         try:
             stat = os.stat(abs_path)
-            file_hash = _hash_file(abs_path)
+            if (
+                photo is not None
+                and photo.size_bytes == stat.st_size
+                and photo.source_mtime == stat.st_mtime
+            ):
+                file_hash = photo.file_hash
+            else:
+                file_hash = _hash_file(abs_path)
         except OSError as exc:
             log(f"  [skip] {relative_path}: {exc}")
-            counts["skipped"] += 1
+            counts["failed"] += 1
+            ingest(
+                "detect",
+                "failed",
+                f"Couldn't read {relative_path}",
+                photo=photo,
+                item_id=photo.id if photo is not None else relative_path,
+                data={"path": relative_path, "resolvedPath": abs_path},
+                error=describe_error(exc),
+            )
             continue
-
-        photo = existing_by_path.get(relative_path)
 
         if photo is not None and photo.file_hash == file_hash:
             # Unchanged since last scan -- skip re-decoding EXIF, just confirm presence.
             photo.is_missing = False
+            photo.source_mtime = stat.st_mtime
             photo.last_seen_at = utcnow()
             counts["unchanged"] += 1
+            logger.debug("scan skipped unchanged file", path=relative_path, photoId=photo.id)
         else:
+            is_new = photo is None
             exif = exif_service.read_exif(abs_path)
             capture_date = exif_service.parse_capture_date(exif)
             width, height = exif_service.parse_dimensions(exif)
@@ -153,6 +195,7 @@ def scan_library_root(
                     relative_path=relative_path,
                     file_hash=file_hash,
                     size_bytes=stat.st_size,
+                    source_mtime=stat.st_mtime,
                     format=image_format,
                     width=width,
                     height=height,
@@ -169,6 +212,7 @@ def scan_library_root(
             else:
                 photo.file_hash = file_hash
                 photo.size_bytes = stat.st_size
+                photo.source_mtime = stat.st_mtime
                 photo.format = image_format
                 photo.width = width
                 photo.height = height
@@ -185,6 +229,9 @@ def scan_library_root(
             # The scan handler queues these for conversion straight after.
             set_processing_state(photo, "pending", "convert")
             photo_ids_to_convert.append(photo.id)
+            _record_new_or_changed(
+                db, ingest, root, photo, abs_path, is_new, capture_date, exif, trigger
+            )
 
         if index % _COMMIT_EVERY == 0:
             db.commit()
@@ -194,15 +241,37 @@ def scan_library_root(
 
     db.commit()
 
-    missing_count = 0
     for relative_path, photo in existing_by_path.items():
-        if relative_path not in seen_relative_paths and not photo.is_missing:
-            photo.is_missing = True
-            missing_count += 1
+        if relative_path in seen_relative_paths or photo.is_missing:
+            continue
+        photo.is_missing = True
+        abs_path = os.path.join(root.container_path, relative_path)
+        if os.path.exists(abs_path):
+            # Still on disk, so the file filter now excludes it (e.g. a macOS
+            # "._" file imported before hidden files were skipped).
+            counts["ignored"] += 1
+            set_processing_state(photo, "ignored", None, _IGNORED_REASON)
+            ingest(
+                "detect",
+                "skipped",
+                f"Ignored {relative_path}: {_IGNORED_REASON}",
+                photo=photo,
+                data={"reconcile": "ignored", "path": relative_path},
+            )
+        else:
+            counts["missing"] += 1
+            ingest(
+                "detect",
+                "skipped",
+                f"{relative_path} is no longer in the library folder; marked missing",
+                photo=photo,
+                data={"reconcile": "missing", "path": relative_path},
+            )
     db.commit()
-    counts["missing"] = missing_count
-    if missing_count:
-        log(f"{missing_count} previously seen file(s) no longer found; flagged as missing.")
+    if counts["missing"]:
+        log(f"{counts['missing']} previously seen file(s) no longer found; flagged as missing.")
+    if counts["ignored"]:
+        log(f"{counts['ignored']} previously imported file(s) are now ignored.")
 
     root.photo_count = (
         db.query(Photo).filter(Photo.library_root_id == root.id, ~Photo.is_missing).count()
@@ -212,10 +281,90 @@ def scan_library_root(
 
     if ctx is not None:
         ctx.set_progress(total, total)
-    log(f"Scan complete: {len(seen_relative_paths)} file(s) seen, {missing_count} newly missing.")
+    log(f"Scan complete: {len(seen_relative_paths)} file(s) seen.")
     if photo_ids_to_convert:
         log(f"Found {len(photo_ids_to_convert)} new/changed photo(s).")
+    summary = summarize_scan(counts)
     if ctx is not None:
-        ctx.set_summary(summarize_scan(counts))
+        ctx.set_summary(summary)
+        if counts["failed"]:
+            ctx.mark_partial()
+
+    did_something = any(counts[k] for k in ("new", "updated", "missing", "ignored", "failed"))
+    if trigger == "manual" or did_something:
+        ingest(
+            "summary",
+            "partial" if counts["failed"] else "ok",
+            f"Scanned {root.label}: {summary}",
+            item_id=None,
+            data={
+                "libraryRootId": root.id,
+                "counts": dict(counts),
+                "durationMs": round((time.perf_counter() - started) * 1000, 1),
+            },
+        )
 
     return photo_ids_to_convert
+
+
+def _record_new_or_changed(
+    db: DBSession,
+    ingest,
+    root: LibraryRoot,
+    photo: Photo,
+    abs_path: str,
+    is_new: bool,
+    capture_date: datetime | None,
+    exif: dict,
+    trigger: str,
+) -> None:
+    """The detect, identify and match entries for one new or changed file."""
+    if trigger == "manual":
+        # Scheduled runs only report detection in the run summary.
+        ingest(
+            "detect",
+            "ok",
+            f"Found {'new' if is_new else 'changed'} file {photo.relative_path}",
+            photo=photo,
+            data={
+                "sourceType": "library_root",
+                "path": photo.relative_path,
+                "resolvedPath": abs_path,
+                "libraryRoot": root.root_key,
+            },
+        )
+    else:
+        logger.debug("scan detected file", path=photo.relative_path, photoId=photo.id)
+
+    if capture_date is None:
+        ingest(
+            "identify",
+            "ok",
+            "No date taken in the metadata; using the file's modified time instead",
+            photo=photo,
+            data={
+                "fieldsMissing": ["capture_date"],
+                "fallback": "file_mtime",
+                "metadataRead": bool(exif),
+            },
+        )
+
+    duplicate = (
+        db.query(Photo)
+        .filter(Photo.file_hash == photo.file_hash, Photo.id != photo.id, ~Photo.is_missing)
+        .order_by(Photo.id)
+        .first()
+    )
+    if duplicate is not None:
+        message = (
+            f"Same content as photo #{duplicate.id} ({duplicate.relative_path}, sha256 match);"
+            " kept as its own photo because the path differs"
+        )
+        data = {"rule": "sha256", "duplicateOf": duplicate.id}
+    elif is_new:
+        message = "New photo (no existing photo with this path or content)"
+        data = {"rule": "path+sha256"}
+    else:
+        message = "Content changed since the last scan (sha256 differs); importing again"
+        data = {"rule": "path"}
+    ingest("match", "ok", message, photo=photo, data=data)

@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, X } from 'lucide-react'
 import { getPerson, listPhotos, renamePerson, updatePersonNotes } from '../api/client'
+import { EntityActivity } from './ActivityList'
 import { PhotoGrid } from './PhotoGrid'
 
 interface PersonDetailModalProps {
@@ -171,6 +172,8 @@ export function PersonDetailModal({ personId, onClose }: PersonDetailModalProps)
                   </div>
                 )}
               </div>
+
+              <EntityActivity entityType="person" entityId={personId} />
             </div>
           )}
         </div>

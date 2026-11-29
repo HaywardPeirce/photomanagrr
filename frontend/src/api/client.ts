@@ -47,12 +47,14 @@ export interface LibraryRoot {
   photo_count: number
 }
 
-export type JobStatus = 'queued' | 'running' | 'done' | 'failed' | 'interrupted'
+export type JobStatus = 'queued' | 'running' | 'done' | 'partial' | 'failed' | 'interrupted'
 
 export interface Job {
   id: number
   type: string
   status: JobStatus
+  /** 'manual' (a user action) or 'auto' (scheduled, or chained from another job) */
+  trigger: 'manual' | 'auto'
   target_type: string | null
   target_id: number | null
   progress_current: number
@@ -536,12 +538,17 @@ export interface StorageSummary {
   derivatives_bytes: number
   plex_export_bytes: number
   derivative_counts: Record<string, number>
-  orphaned_derivative_count: number
+  orphaned_file_count: number
 }
 
 export async function getStorageSummary(): Promise<StorageSummary> {
   const res = await fetch(`${API_BASE}/settings/storage`)
   return unwrap<StorageSummary>(res)
+}
+
+export async function writeMetadataToCopies(): Promise<Job> {
+  const res = await fetch(`${API_BASE}/settings/storage/write-metadata`, { method: 'POST' })
+  return unwrap<Job>(res)
 }
 
 export async function purgeUnusedDerivatives(): Promise<Job> {
@@ -558,17 +565,23 @@ export async function regenerateThumbnails(): Promise<Job> {
   return unwrap<Job>(res)
 }
 
-export interface AppLogEntry {
-  id: number
+/** One line from the backend's in-memory log buffer: the same structured
+ *  fields as the JSON stdout line, plus whatever fields the call site added. */
+export interface LogEntry {
+  seq: number
+  timestamp: string
   level: string
-  logger: string | null
-  message: string
-  created_at: string
+  module: string
+  event: string
+  exception?: string
+  [field: string]: unknown
 }
 
-export async function listAppLogs(params: { level?: string } = {}): Promise<AppLogEntry[]> {
-  const res = await fetch(`${API_BASE}/settings/logs${buildQuery(params)}`)
-  return unwrap<AppLogEntry[]>(res)
+export async function listRecentLogs(
+  params: { level?: string; module?: string; limit?: number } = {},
+): Promise<LogEntry[]> {
+  const res = await fetch(`${API_BASE}/system/logs${buildQuery(params)}`)
+  return unwrap<LogEntry[]>(res)
 }
 
 export async function getPerson(personId: number): Promise<PersonDetail> {
@@ -601,4 +614,121 @@ export async function mergePerson(personId: number, targetPersonId: number): Pro
     body: JSON.stringify({ target_person_id: targetPersonId }),
   })
   return unwrap<Person>(res)
+}
+
+export type ActivityLevel = 'info' | 'warn' | 'error'
+
+export interface ActivityEntry {
+  id: number
+  created_at: string
+  level: ActivityLevel
+  category: string
+  action: string
+  message: string
+  entity_type: string | null
+  entity_id: number | null
+  /** Ingest entries carry stage, outcome, runId, itemId and trigger here. */
+  data: Record<string, unknown> | null
+}
+
+export interface ActivityPage {
+  items: ActivityEntry[]
+  next_before_id: number | null
+}
+
+export interface ActivityFilters {
+  level?: string
+  category?: string
+  action?: string
+  stage?: string
+  outcome?: string
+  q?: string
+  run_id?: string
+  entity_type?: string
+  entity_id?: string
+  before_id?: number
+  limit?: number
+}
+
+export async function listActivity(filters: ActivityFilters = {}): Promise<ActivityPage> {
+  const res = await fetch(`${API_BASE}/activity${buildQuery(filters)}`)
+  return unwrap<ActivityPage>(res)
+}
+
+/** The server's action registry: labels and filter options come from here
+ *  so they always match what the server writes. */
+export interface ActivityRegistry {
+  actions: Record<string, { label: string; level: ActivityLevel; category: string }>
+  categories: string[]
+  levels: ActivityLevel[]
+  stages: string[]
+  outcomes: string[]
+}
+
+export async function getActivityRegistry(): Promise<ActivityRegistry> {
+  const res = await fetch(`${API_BASE}/activity/actions`)
+  return unwrap<ActivityRegistry>(res)
+}
+
+export interface ScheduledTask {
+  key: string
+  label: string
+  description: string
+  schedule: string
+  enabled: boolean
+  running: boolean
+  next_run_at: string | null
+  /** Next run in the server's time zone, matching `schedule`. */
+  next_run_local: string | null
+  last_run_at: string | null
+  last_status: 'running' | 'done' | 'partial' | 'failed' | null
+  last_error: string | null
+  last_duration_ms: number | null
+  last_job_ids: number[]
+}
+
+export async function listScheduledTasks(): Promise<ScheduledTask[]> {
+  const res = await fetch(`${API_BASE}/system/scheduled-tasks`)
+  return unwrap<ScheduledTask[]>(res)
+}
+
+export async function runScheduledTask(key: string): Promise<ScheduledTask> {
+  const res = await fetch(`${API_BASE}/system/scheduled-tasks/${key}/run`, { method: 'POST' })
+  return unwrap<ScheduledTask>(res)
+}
+
+export interface BackgroundSettings {
+  activity_retention_days: number
+  nightly_rescan_enabled: boolean
+}
+
+export async function getBackgroundSettings(): Promise<BackgroundSettings> {
+  const res = await fetch(`${API_BASE}/settings/background`)
+  return unwrap<BackgroundSettings>(res)
+}
+
+export async function updateBackgroundSettings(
+  update: Partial<BackgroundSettings>,
+): Promise<BackgroundSettings> {
+  const res = await fetch(`${API_BASE}/settings/background`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+  })
+  return unwrap<BackgroundSettings>(res)
+}
+
+export interface NeedsAttentionItem {
+  photo_id: number
+  relative_path: string
+  library_root: string | null
+  stage: string | null
+  error: string | null
+  updated_at: string | null
+  thumbnail_derivative_id: number | null
+}
+
+export async function listNeedsAttention(): Promise<NeedsAttentionItem[]> {
+  const res = await fetch(`${API_BASE}/system/needs-attention`)
+  return unwrap<NeedsAttentionItem[]>(res)
 }

@@ -1,6 +1,9 @@
 import os
 import tempfile
 
+# Before anything imports app.config: never read backend/.env, which on a
+# dev machine registers real library folders as roots.
+os.environ["PHOTOMANAGRR_IGNORE_DOTENV"] = "1"
 _tmp_dir = tempfile.mkdtemp()
 os.environ.setdefault("DATABASE_PATH", os.path.join(_tmp_dir, "test.sqlite"))
 os.environ.setdefault("FAMILY_MEDIA_CONTAINER_PATH", os.path.join(_tmp_dir, "media"))

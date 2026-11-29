@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { useRef } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { ImageOff } from 'lucide-react'
+import { FileX, ImageOff } from 'lucide-react'
 import { derivativeFileUrl, type Photo } from '../api/client'
 import { PhotoProcessingOverlay } from './PhotoProcessingState'
 
@@ -126,6 +126,15 @@ export function PhotoGrid({
                         photo={photo}
                         hasImage={photo.thumbnail_derivative_id !== null}
                       />
+                      {photo.is_missing && (
+                        <span
+                          className="absolute left-2 top-2 flex items-center gap-1 rounded-full bg-amber-500/90 px-2 py-0.5 text-[11px] font-medium text-white"
+                          title="The original file is no longer in the library folder. The converted copy is kept."
+                        >
+                          <FileX className="h-3 w-3" strokeWidth={2.25} />
+                          Original missing
+                        </span>
+                      )}
                     </div>
                     <div className="shrink-0 truncate px-3 py-3 text-xs text-gray-600 dark:text-gray-400">
                       {photo.relative_path.split('/').pop()}

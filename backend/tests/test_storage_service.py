@@ -1,4 +1,5 @@
 import os
+import time
 
 from PIL import Image
 
@@ -49,25 +50,39 @@ def test_storage_summary_counts_derivatives(tmp_path):
         db.close()
 
 
-def test_purge_unused_derivatives_removes_missing_photo_derivatives(tmp_path):
-    photo_id = _make_photo(tmp_path, is_missing=True)
+def test_purge_keeps_copies_of_photos_whose_original_is_missing(tmp_path):
+    photo_id = _make_photo(tmp_path, is_missing=False)
     db = SessionLocal()
     try:
         photo = db.get(Photo, photo_id)
-        derivative = conversion_service.convert_to_viewable(db, photo, "JPEG", 85)
-        from app.services import derivative_storage
+        conversion_service.convert_to_viewable(db, photo, "JPEG", 85)
+        photo.is_missing = True
+        db.commit()
 
-        absolute_path = derivative_storage.derivative_absolute_path(derivative.storage_path)
-        assert os.path.isfile(absolute_path)
-
-        removed = storage_service.purge_unused_derivatives(db)
-        assert removed == 3  # viewable_conversion + thumbnail + preview
-
-        assert not os.path.isfile(absolute_path)
-        remaining = db.query(Derivative).filter(Derivative.photo_id == photo_id).count()
-        assert remaining == 0
+        assert storage_service.purge_unused_derivatives(db) == 0
+        assert db.query(Derivative).filter(Derivative.photo_id == photo_id).count() == 3
     finally:
         db.close()
+
+
+def test_purge_deletes_only_old_unreferenced_files(tmp_path):
+    from app.services import derivative_storage
+
+    stray_relative, _ = derivative_storage.write_derivative(b"left behind", "jpg")
+    fresh_relative, _ = derivative_storage.write_derivative(b"still being saved", "jpg")
+    stray = derivative_storage.derivative_absolute_path(stray_relative)
+    fresh = derivative_storage.derivative_absolute_path(fresh_relative)
+    two_hours_ago = time.time() - 7200
+    os.utime(stray, (two_hours_ago, two_hours_ago))
+
+    db = SessionLocal()
+    try:
+        assert storage_service.get_storage_summary(db)["orphaned_file_count"] == 1
+        assert storage_service.purge_unused_derivatives(db) == 1
+    finally:
+        db.close()
+    assert not os.path.exists(stray)
+    assert os.path.exists(fresh)
 
 
 def test_purge_keeps_derivatives_for_present_photos(tmp_path):

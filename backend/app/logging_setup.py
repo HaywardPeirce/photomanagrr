@@ -9,6 +9,8 @@ from typing import Any, TextIO
 
 import structlog
 
+from app.log_buffer import buffer_handler, build_buffer_formatter
+
 # Field names that are always masked, wherever they appear in an event
 # (including nested dicts) -- see ai-project-standards logging/requirements.md.
 _REDACT_KEYS = {
@@ -115,8 +117,8 @@ def configure_logging(
 ):
     """Routes every log record -- our own structlog loggers and third-party
     stdlib ones (uvicorn, alembic, sqlalchemy) alike -- through one stdout
-    handler. Replaces whatever handlers the root logger already had, so it
-    must run before install_db_log_handler()."""
+    handler, plus the in-memory buffer behind GET /api/system/logs. Replaces
+    whatever handlers the root logger already had."""
     structlog.configure(
         processors=[
             structlog.stdlib.filter_by_level,
@@ -132,7 +134,8 @@ def configure_logging(
     handler = logging.StreamHandler(stream or sys.stdout)
     handler.setFormatter(build_formatter(log_format))
     root = logging.getLogger()
-    root.handlers = [handler]
+    buffer_handler.setFormatter(build_buffer_formatter(_SHARED_PROCESSORS))
+    root.handlers = [handler, buffer_handler]
     root.setLevel(level.upper())
 
     # Uvicorn installs its own handlers before importing the app; hand its

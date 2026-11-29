@@ -15,6 +15,7 @@ from app.schemas.album import (
 )
 from app.schemas.photo import PhotoListResponse
 from app.services import album_export_service, job_queue
+from app.services.activity import record_activity
 from app.services.album_presentation import attach_album_presentation
 from app.services.photo_presentation import (
     apply_photo_filters,
@@ -47,10 +48,18 @@ def create_album(payload: AlbumCreateRequest, db: DBSession = Depends(get_db)) -
         raise HTTPException(status_code=400, detail=f"mode must be one of {VALID_MODES}")
     album = Album(name=payload.name, mode=payload.mode)
     if album.mode == "plex_visible":
-        album.export_slug = album_export_service.generate_export_slug(payload.name)
+        album.export_slug = album_export_service.folder_name_for(db, payload.name, None)
     db.add(album)
     db.commit()
     db.refresh(album)
+    record_activity(
+        db,
+        "album_created",
+        f'Created album "{album.name}"'
+        + (" (also a Plex album)" if album.mode == "plex_visible" else ""),
+        entity=("album", album.id),
+        data={"mode": album.mode},
+    )
     attach_album_presentation(db, [album])
     return album
 
@@ -71,10 +80,25 @@ def update_album(
     # never exposed as writable, which is what makes renames orphan-proof.
     album = _get_album_or_404(db, album_id)
     data = payload.model_dump(exclude_unset=True)
+    changes = {
+        field: {"from": getattr(album, field), "to": value}
+        for field, value in data.items()
+        if getattr(album, field) != value
+    }
     for field, value in data.items():
         setattr(album, field, value)
     db.commit()
+    if "name" in changes:
+        album_export_service.rename_export_folder(db, album)
     db.refresh(album)
+    if changes:
+        if "name" in changes:
+            message = f'Renamed album "{changes["name"]["from"]}" to "{album.name}"'
+        else:
+            message = f'Changed the cover of "{album.name}"'
+        record_activity(
+            db, "album_updated", message, entity=("album", album.id), data={"changes": changes}
+        )
     attach_album_presentation(db, [album])
     return album
 
@@ -84,8 +108,10 @@ def delete_album(album_id: int, db: DBSession = Depends(get_db)) -> dict:
     album = _get_album_or_404(db, album_id)
     if album.mode == "plex_visible":
         album_export_service.unexport_album(db, album)
+    name = album.name
     db.delete(album)
     db.commit()
+    record_activity(db, "album_deleted", f'Deleted album "{name}"', entity=("album", album_id))
     return {"ok": True}
 
 
@@ -99,8 +125,9 @@ def set_album_mode(
 
     if payload.mode != album.mode:
         if payload.mode == "plex_visible":
-            if album.export_slug is None:
-                album.export_slug = album_export_service.generate_export_slug(album.name)
+            # The folder was removed when Plex was turned off, so name it
+            # after the album's current name.
+            album.export_slug = album_export_service.folder_name_for(db, album.name, album.id)
             album.mode = "plex_visible"
             db.commit()
             job_queue.enqueue_job(
@@ -109,6 +136,12 @@ def set_album_mode(
                 target_type="album",
                 target_id=album.id,
                 params={"album_id": album.id, "op": "enable_plex"},
+            )
+            record_activity(
+                db,
+                "album_plex_enabled",
+                f'Made "{album.name}" a Plex album',
+                entity=("album", album.id),
             )
         else:
             album.mode = "tool_only"
@@ -119,6 +152,12 @@ def set_album_mode(
                 target_type="album",
                 target_id=album.id,
                 params={"album_id": album.id, "op": "disable_plex"},
+            )
+            record_activity(
+                db,
+                "album_plex_disabled",
+                f'"{album.name}" is no longer a Plex album',
+                entity=("album", album.id),
             )
         db.refresh(album)
 
@@ -137,7 +176,7 @@ def list_album_photos(
     tag: str | None = None,
     location: str | None = None,
     sort: str | None = None,
-    include_missing: bool = False,
+    include_missing: bool = True,
     page: int = Query(1, ge=1),
     page_size: int = Query(60, ge=1, le=500),
     db: DBSession = Depends(get_db),
@@ -148,6 +187,9 @@ def list_album_photos(
         .join(AlbumPhoto, AlbumPhoto.photo_id == Photo.id)
         .filter(AlbumPhoto.album_id == album_id)
     )
+    # Photos whose original is gone stay visible (flagged in the UI); files
+    # the scan now ignores never show.
+    query = query.filter(Photo.processing_status != "ignored")
     if not include_missing:
         query = query.filter(~Photo.is_missing)
     query = apply_photo_filters(
@@ -193,6 +235,14 @@ def bulk_album_photos(
                 target_id=album.id,
                 params={"album_id": album.id, "op": "remove", "photo_ids": removed_ids},
             )
+        if removed_ids:
+            record_activity(
+                db,
+                "album_photos_removed",
+                f'Removed {len(removed_ids)} photo(s) from "{album.name}"',
+                entity=("album", album.id),
+                data={"photoIds": removed_ids},
+            )
         return {"removed": len(removed_ids)}
 
     next_position = (
@@ -217,5 +267,13 @@ def bulk_album_photos(
             target_type="album",
             target_id=album.id,
             params={"album_id": album.id, "op": "add", "photo_ids": added_ids},
+        )
+    if added_ids:
+        record_activity(
+            db,
+            "album_photos_added",
+            f'Added {len(added_ids)} photo(s) to "{album.name}"',
+            entity=("album", album.id),
+            data={"photoIds": added_ids},
         )
     return {"added": len(added_ids)}

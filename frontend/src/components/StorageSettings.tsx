@@ -1,5 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getStorageSummary, purgeUnusedDerivatives, regenerateThumbnails } from '../api/client'
+import {
+  getStorageSummary,
+  purgeUnusedDerivatives,
+  regenerateThumbnails,
+  writeMetadataToCopies,
+} from '../api/client'
 import { useJobTrigger } from '../lib/useJobs'
 import { JobButton, JobStatusLine } from './JobButton'
 
@@ -30,6 +35,10 @@ export function StorageSettings() {
     scope: { type: 'purge_derivatives' },
     start: purgeUnusedDerivatives,
     onFinished: invalidate,
+  })
+  const writeMetadata = useJobTrigger({
+    scope: { type: 'metadata_sync', targetType: 'library' },
+    start: writeMetadataToCopies,
   })
   const regen = useJobTrigger({
     scope: { type: 'thumbnail_regen' },
@@ -84,7 +93,22 @@ export function StorageSettings() {
         ))}
       </div>
 
-      <div className="space-y-3">
+      <div className="space-y-4">
+        <div className="space-y-1">
+          <JobButton
+            trigger={writeMetadata}
+            idleLabel="Write details into converted copies"
+            activeLabel="Writing"
+            retryLabel="Retry writing details"
+            className={STORAGE_BUTTON_CLASS}
+          />
+          <p className="text-xs text-gray-400">
+            Copies the originals' metadata plus each photo's date, location, notes, tags and people
+            into its converted copies, which Plex reads. New copies get this automatically, and
+            copies are updated when you change a photo's details. Originals are never changed.
+          </p>
+          <JobStatusLine trigger={writeMetadata} />
+        </div>
         <div className="space-y-1">
           <JobButton
             trigger={regen}
@@ -98,11 +122,15 @@ export function StorageSettings() {
         <div className="space-y-1">
           <JobButton
             trigger={purge}
-            idleLabel={`Purge unused derivatives (${data.orphaned_derivative_count})`}
-            activeLabel="Purging"
-            retryLabel="Retry purge"
+            idleLabel={`Delete unused files (${data.orphaned_file_count})`}
+            activeLabel="Deleting"
+            retryLabel="Retry deleting unused files"
             className={STORAGE_BUTTON_CLASS}
           />
+          <p className="text-xs text-gray-400">
+            Files in the derivatives folder that no photo uses. Copies of photos whose original is
+            missing are kept.
+          </p>
           <JobStatusLine trigger={purge} />
         </div>
       </div>

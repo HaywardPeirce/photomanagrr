@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import albums, derivatives, health, jobs, people, photos, tags
+from app.api import activity, albums, derivatives, health, jobs, people, photos, system, tags
 from app.api import settings as settings_api
 from app.config import get_settings
 from app.db.migrate import run_migrations
@@ -14,8 +14,7 @@ from app.db.session import SessionLocal
 from app.logging_setup import app_version, configure_logging, get_logger, git_sha
 from app.models import Base  # noqa: F401  (import registers all models with the ORM mapper)
 from app.request_logging import RequestLoggingMiddleware
-from app.services import conversion_service, job_queue, library_root_service
-from app.services.log_service import install_db_log_handler
+from app.services import conversion_service, job_queue, library_root_service, scheduler
 from app.workers import handlers as job_handlers
 
 settings = get_settings()
@@ -44,7 +43,6 @@ def _log_startup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     _log_startup()
-    install_db_log_handler()
     run_migrations()
     job_handlers.register_all()
     db = SessionLocal()
@@ -52,12 +50,15 @@ async def lifespan(app: FastAPI):
         library_root_service.reconcile_library_roots(db)
         job_queue.reset_interrupted_jobs(db)
         conversion_service.fail_interrupted_processing(db)
+        scheduler.reset_interrupted_runs(db)
     finally:
         db.close()
     job_queue.start_worker()
+    scheduler.start()
     logger.info("ready")
     yield
     logger.info("shutdown")
+    scheduler.stop()
     job_queue.stop_worker()
 
 
@@ -81,6 +82,8 @@ app.include_router(tags.router, prefix="/api")
 app.include_router(people.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
 app.include_router(settings_api.router, prefix="/api")
+app.include_router(system.router, prefix="/api")
+app.include_router(activity.router, prefix="/api")
 
 # In production the frontend is built into this directory by the Docker image
 # (see Dockerfile). In local dev it won't exist -- run the Vite dev server

@@ -5,7 +5,13 @@ from PIL import Image
 from sqlalchemy.orm import Session as DBSession
 
 from app.models import Derivative, Photo
-from app.services import conversion_service, derivative_storage, image_service, settings_service
+from app.services import (
+    conversion_service,
+    derivative_storage,
+    image_service,
+    metadata_service,
+    settings_service,
+)
 
 
 def render_edit(
@@ -21,6 +27,7 @@ def render_edit(
     writes a new derivative whose parent_derivative_id/ops_json record the
     lineage -- the History tab walks this chain, and a later edit can branch
     from any node in it, not just the latest."""
+    original = metadata_service.original_path(db, photo)
     if base_derivative_id is not None:
         base_derivative = db.get(Derivative, base_derivative_id)
         if base_derivative is None:
@@ -28,7 +35,8 @@ def render_edit(
         base_path = derivative_storage.derivative_absolute_path(base_derivative.storage_path)
         decoded = image_service.decode_source(base_path)
     else:
-        decoded = image_service.decode_source(conversion_service.absolute_source_path(db, photo))
+        base_path = conversion_service.absolute_source_path(db, photo)
+        decoded = image_service.decode_source(base_path)
 
     edited_array = image_service.apply_ops(decoded.array, ops)
 
@@ -37,6 +45,10 @@ def render_edit(
     quality = app_settings.default_convert_quality
     content = image_service.encode_image(edited_array, image_format, quality)
     ext = image_service.extension_for_format(image_format)
+    # The original's metadata, or the base copy's if the original is gone.
+    content, _error = metadata_service.embed_for_photo(
+        db, content, ext, photo, original or base_path
+    )
     relative_path, _digest = derivative_storage.write_derivative(content, ext)
 
     with Image.open(io.BytesIO(content)) as im:

@@ -5,6 +5,7 @@ import { ArrowLeft, Plus, Trash2 } from 'lucide-react'
 import { deleteAlbum, getAlbum, renameAlbum, setAlbumMode } from '../api/client'
 import { AlbumModeBadge } from '../components/AlbumModeBadge'
 import { AlbumPhotoPickerModal } from '../components/AlbumPhotoPickerModal'
+import { EntityActivity } from '../components/ActivityList'
 import { PhotoBrowser } from './PhotoBrowser'
 
 function ToggleSwitch({
@@ -28,7 +29,7 @@ function ToggleSwitch({
       }`}
     >
       <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
+        className={`absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${
           checked ? 'translate-x-4' : 'translate-x-0.5'
         }`}
       />
@@ -47,6 +48,7 @@ export function AlbumDetailPage() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [pendingMode, setPendingMode] = useState<'tool_only' | 'plex_visible' | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [confirmingDelete, setConfirmingDelete] = useState(false)
 
   const { data: album, isLoading } = useQuery({
     queryKey: ['album', id],
@@ -158,16 +160,15 @@ export function AlbumDetailPage() {
           </div>
           <button
             type="button"
-            onClick={() => {
-              if (confirm(`Delete album "${album.name}"? Photos are not deleted.`)) {
-                deleteMutation.mutate()
-              }
-            }}
+            onClick={() => setConfirmingDelete(true)}
             className="flex items-center gap-1.5 rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:border-red-800 dark:text-red-400 dark:hover:bg-red-950"
           >
             <Trash2 className="h-3.5 w-3.5" strokeWidth={2} />
             Delete album
           </button>
+          <div className="max-h-72 overflow-auto pt-2">
+            <EntityActivity entityType="album" entityId={id} />
+          </div>
         </div>
       )}
 
@@ -190,6 +191,38 @@ export function AlbumDetailPage() {
       </div>
 
       {pickerOpen && <AlbumPhotoPickerModal albumId={id} onClose={() => setPickerOpen(false)} />}
+
+      {confirmingDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl dark:bg-gray-900">
+            <h2 className="mb-3 text-base font-semibold text-gray-900 dark:text-gray-100">
+              Delete "{album.name}"?
+            </h2>
+            <p className="mb-5 text-sm text-gray-600 dark:text-gray-300">
+              {album.mode === 'plex_visible'
+                ? "This also removes the album's folder of symlinks from your Plex media share, so the album disappears from Plex. The photos themselves and their converted copies stay in photomanagrr."
+                : 'The photos themselves stay in your library — only the album is removed.'}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(false)}
+                className="rounded-lg border border-gray-300 px-3.5 py-2 text-sm font-medium hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate()}
+                className="rounded-lg bg-red-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                {deleteMutation.isPending ? 'Deleting…' : 'Delete album'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingMode && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">

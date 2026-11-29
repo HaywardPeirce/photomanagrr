@@ -82,3 +82,17 @@ def refresh_section(base_url: str, token: str, section_id: str) -> bool:
             if attempt == 0:
                 time.sleep(_RETRY_BACKOFF_SECONDS)
     return False
+
+
+def record_plex_refresh(db, ok: bool, section_id: str, trigger: str) -> None:
+    """Sending a refresh to Plex is an externally visible side effect, so it
+    goes in the activity log whichever way it went."""
+    from app.services.activity import record_activity
+
+    record_activity(
+        db,
+        "plex_refresh",
+        "Asked Plex to refresh its library" if ok else "Plex didn't accept the library refresh",
+        level="info" if ok else "warn",
+        data={"ok": ok, "sectionId": section_id, "trigger": trigger},
+    )

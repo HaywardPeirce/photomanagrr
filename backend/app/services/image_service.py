@@ -109,11 +109,29 @@ def _to_uint8_image(array: np.ndarray) -> Image.Image:
     return Image.fromarray(arr8, mode="RGB")
 
 
+_EXTENSIONS = {"JPEG": "jpg", "AVIF": "avif"}
+
+
+def _checked_format(image_format: str) -> str:
+    # The API validates this too (schemas.convert.ConvertFormat); this guards
+    # job params from anywhere else, so an unknown format fails the job
+    # instead of quietly encoding AVIF under the wrong name.
+    pil_format = image_format.upper()
+    if pil_format not in _EXTENSIONS:
+        raise ValueError(f"Unsupported output format: {image_format}")
+    return pil_format
+
+
+# Copies are always converted to sRGB, so they're tagged as such; without a
+# profile, colour-managed viewers have to guess.
+SRGB_ICC = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
 def encode_image(array: np.ndarray, image_format: str, quality: int) -> bytes:
+    pil_format = _checked_format(image_format)
     im = _to_uint8_image(array)
-    pil_format = "JPEG" if image_format.upper() == "JPEG" else "AVIF"
     buffer = io.BytesIO()
-    save_kwargs: dict = {"quality": quality}
+    save_kwargs: dict = {"quality": quality, "icc_profile": SRGB_ICC}
     if pil_format == "JPEG":
         save_kwargs["optimize"] = True
     im.save(buffer, format=pil_format, **save_kwargs)
@@ -121,7 +139,7 @@ def encode_image(array: np.ndarray, image_format: str, quality: int) -> bytes:
 
 
 def extension_for_format(image_format: str) -> str:
-    return "jpg" if image_format.upper() == "JPEG" else "avif"
+    return _EXTENSIONS[_checked_format(image_format)]
 
 
 def make_thumbnail(array: np.ndarray, max_dim: int = THUMBNAIL_MAX_DIM) -> tuple[bytes, int, int]:

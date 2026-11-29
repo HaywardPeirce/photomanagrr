@@ -5,6 +5,7 @@ import { AlbumsPage } from './pages/AlbumsPage'
 import { AlbumDetailPage } from './pages/AlbumDetailPage'
 import { PeoplePage } from './pages/PeoplePage'
 import { JobsPage } from './pages/JobsPage'
+import { LogsPage } from './pages/LogsPage'
 import { SettingsPage } from './pages/SettingsPage'
 
 function App() {
@@ -20,6 +21,9 @@ function App() {
         <Route path="/people" element={<PeoplePage />} />
         <Route path="/people/:personId" element={<PeoplePage />} />
         <Route path="/jobs" element={<JobsPage />} />
+        <Route path="/logs" element={<LogsPage />} />
+        <Route path="/logs/:view" element={<LogsPage />} />
+        <Route path="/settings/logs" element={<Navigate to="/logs/app" replace />} />
         <Route path="/settings" element={<Navigate to="/settings/library" replace />} />
         <Route path="/settings/:tab" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/library" replace />} />

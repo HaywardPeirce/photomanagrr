@@ -30,6 +30,9 @@ class Photo(Base):
     relative_path: Mapped[str] = mapped_column(String, nullable=False)
     file_hash: Mapped[str] = mapped_column(String, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    # The file's mtime at the last scan. With size_bytes it lets a rescan skip
+    # unchanged files without re-reading them to hash (null until rescanned).
+    source_mtime: Mapped[float | None] = mapped_column(Float, nullable=True)
     format: Mapped[str] = mapped_column(String, nullable=False)
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -50,10 +53,11 @@ class Photo(Base):
     # Where the photo is in import processing, so the UI can show a spinner
     # or error badge instead of a blank tile:
     # 'pending' (scanned, waiting to convert) | 'processing' | 'ready' | 'failed'
+    # | 'ignored' (still on disk, but now excluded by the scan's file filter)
     processing_status: Mapped[str] = mapped_column(
         String, default="ready", server_default="ready", nullable=False
     )
-    # The ingest stage it's at or failed in -- only 'convert' so far.
+    # The ingest stage it's at or failed in (see NOTES.md for the stages).
     processing_stage: Mapped[str | None] = mapped_column(String, nullable=True)
     # Plain-language hint when failed (see app/services/error_hints.py).
     processing_error: Mapped[str | None] = mapped_column(Text, nullable=True)

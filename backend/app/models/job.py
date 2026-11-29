@@ -11,11 +11,17 @@ class Job(Base):
     __tablename__ = "jobs"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    # 'scan' | 'convert' | 'edit_render' | 'album_export' | 'thumbnail_regen'
-    # | 'purge_derivatives' | 'plex_refresh'
+    # 'scan' | 'import_convert' | 'convert' | 'edit_render' | 'album_export'
+    # | 'thumbnail_regen' | 'purge_derivatives' | 'activity_cleanup'
     type: Mapped[str] = mapped_column(String, nullable=False)
-    # 'queued' | 'running' | 'done' | 'failed' | 'interrupted'
+    # 'queued' | 'running' | 'done' | 'partial' | 'failed' | 'interrupted'
+    # ('partial': finished, but some items in the batch failed)
     status: Mapped[str] = mapped_column(String, default="queued", nullable=False)
+    # 'manual' (a user action) | 'auto' (the scheduler, or chained from
+    # another job) -- same code path either way.
+    trigger: Mapped[str] = mapped_column(
+        String, default="manual", server_default="manual", nullable=False
+    )
     target_type: Mapped[str | None] = mapped_column(String, nullable=True)
     target_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     params_json: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -13,10 +13,12 @@ FROM python:3.12-slim-bookworm AS backend
 
 # exiftool is the only genuinely external native dependency -- rawpy and
 # pillow-heif ship their own bundled shared libraries (libraw, libheif,
-# libjpeg, etc.) inside their wheels, so nothing else needs to be apt-installed.
+# libjpeg, etc.) inside their wheels. tzdata lets TZ (see .env.example) set
+# the local time the scheduled tasks run at.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libimage-exiftool-perl \
+        tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/

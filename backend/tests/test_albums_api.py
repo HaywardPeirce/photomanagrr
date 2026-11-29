@@ -64,8 +64,8 @@ def test_create_plex_visible_album_gets_export_slug(client):
     response = client.post("/api/albums", json={"name": "Grandma's House", "mode": "plex_visible"})
     assert response.status_code == 200
     body = response.json()
-    assert body["export_slug"] is not None
-    assert body["export_slug"].startswith("grandma-s-house-")
+    # Plex shows the folder name as the album name, so it's the album's name.
+    assert body["export_slug"] == "Grandma's House"
 
 
 def test_add_photos_to_tool_only_album(client, tmp_path):
@@ -173,16 +173,28 @@ def test_toggle_mode_back_to_tool_only_removes_export_folder(client, tmp_path):
     assert photos_response.json()["total"] == 1
 
 
-def test_rename_album_does_not_change_export_slug(client):
+def test_rename_plex_album_renames_its_folder(client):
     album_id = client.post("/api/albums", json={"name": "Original", "mode": "plex_visible"}).json()[
         "id"
     ]
-    original_slug = client.get(f"/api/albums/{album_id}").json()["export_slug"]
 
     response = client.patch(f"/api/albums/{album_id}", json={"name": "Renamed"})
     assert response.status_code == 200
     assert response.json()["name"] == "Renamed"
-    assert response.json()["export_slug"] == original_slug
+    assert response.json()["export_slug"] == "Renamed"
+
+
+def test_turning_plex_off_frees_the_folder_name(client):
+    album_id = client.post("/api/albums", json={"name": "Trips", "mode": "plex_visible"}).json()[
+        "id"
+    ]
+    client.post(f"/api/albums/{album_id}/mode", json={"mode": "tool_only"})
+    for _ in range(50):
+        if client.get(f"/api/albums/{album_id}").json()["export_slug"] is None:
+            break
+        time.sleep(0.1)
+    other = client.post("/api/albums", json={"name": "Trips", "mode": "plex_visible"}).json()
+    assert other["export_slug"] == "Trips"
 
 
 def test_delete_tool_only_album(client):

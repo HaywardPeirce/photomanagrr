@@ -40,9 +40,7 @@ def _wait_for_import_convert_job(root_id, timeout=10):
         while time.time() < deadline:
             db.expire_all()
             job = (
-                db.query(Job)
-                .filter(Job.type == "import_convert", Job.target_id == root_id)
-                .first()
+                db.query(Job).filter(Job.type == "import_convert", Job.target_id == root_id).first()
             )
             if job is not None:
                 return job.id
