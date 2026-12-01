@@ -7,17 +7,21 @@ Extended incrementally as each job type is implemented: 'scan' (Phase 2),
 'scan' as its own job so it's independently visible/trackable.
 'activity_cleanup' -- prunes old activity rows (queued daily by the scheduler).
 'metadata_sync' -- rewrites photo details into existing converted copies.
+'folder_album_sync' -- creates albums for new folders and keeps folder
+albums' photos in line with their folders; queued after every scan of a
+root that has folder album rules.
 """
 
 import asyncio
 import time
 
-from app.models import Album, AlbumPhoto, LibraryRoot, Photo
+from app.models import Album, AlbumPhoto, FolderAlbumRule, LibraryRoot, Photo
 from app.services import activity as activity_service
 from app.services import (
     album_export_service,
     conversion_service,
     edit_service,
+    folder_album_service,
     job_queue,
     metadata_service,
     plex_service,
@@ -63,6 +67,16 @@ async def _handle_scan(ctx: job_queue.JobContext) -> None:
                 "quality": app_settings.default_convert_quality,
             },
             trigger=ctx.trigger,
+        )
+    # After the conversions (the queue runs jobs in order), so new folder
+    # album photos already have copies to link into Plex.
+    if folder_album_service.rules_for_root(ctx.db, root.id):
+        job_queue.enqueue_job(
+            ctx.db,
+            "folder_album_sync",
+            target_type="library_root",
+            target_id=root.id,
+            trigger="auto",
         )
 
 
@@ -250,6 +264,12 @@ def _run_album_export(ctx: job_queue.JobContext) -> None:
             ]
         )
         message = f"Created the Plex album folder with {count} photo(s)"
+    elif op == "rebuild":
+        count, rebuild_failures = album_export_service.rebuild_export(
+            ctx.db, album, ctx.job_id, ctx.trigger, ctx.log
+        )
+        failed.extend(rebuild_failures)
+        message = f"Rebuilt the Plex album folders ({count} photo file(s))"
     elif op == "disable_plex":
         album_export_service.unexport_album(ctx.db, album)
         ctx.log(f"Removed Plex-visible export for album '{album.name}'")
@@ -412,6 +432,44 @@ async def _handle_metadata_sync(ctx: job_queue.JobContext) -> None:
     await asyncio.to_thread(_run_metadata_sync, ctx)
 
 
+def _run_folder_album_sync(ctx: job_queue.JobContext) -> None:
+    if ctx.job.target_type == "folder_album_rule":
+        rule = ctx.db.get(FolderAlbumRule, ctx.job.target_id)
+        rules = [rule] if rule is not None else []
+    elif ctx.job.target_type == "library_root":
+        rules = folder_album_service.rules_for_root(ctx.db, ctx.job.target_id)
+    else:
+        rules = ctx.db.query(FolderAlbumRule).order_by(FolderAlbumRule.id).all()
+    result = folder_album_service.sync(ctx.db, rules, ctx.job_id, ctx.trigger, ctx.log)
+    summary = result.summary()
+    ctx.set_summary(summary)
+    if result.failures:
+        ctx.mark_partial()
+    did_something = result.albums_created or result.photos_added or result.photos_removed
+    if did_something or result.failures or ctx.trigger == "manual":
+        record_activity(
+            ctx.db,
+            "folder_albums_synced",
+            f"Synced folder albums: {summary}",
+            level="warn" if result.failures else "info",
+            data={
+                "ruleIds": [rule.id for rule in rules],
+                "albumsCreated": result.albums_created,
+                "photosAdded": result.photos_added,
+                "photosRemoved": result.photos_removed,
+                "failures": result.failures,
+                "runId": ctx.job_id,
+            },
+        )
+    if result.plex_changed:
+        _maybe_refresh_plex(ctx)
+
+
+async def _handle_folder_album_sync(ctx: job_queue.JobContext) -> None:
+    # Folder walks, symlink writes and on-demand conversion are blocking.
+    await asyncio.to_thread(_run_folder_album_sync, ctx)
+
+
 def register_all() -> None:
     job_queue.register_handler("scan", _handle_scan)
     job_queue.register_handler("import_convert", _handle_import_convert)
@@ -422,3 +480,4 @@ def register_all() -> None:
     job_queue.register_handler("thumbnail_regen", _handle_thumbnail_regen)
     job_queue.register_handler("activity_cleanup", _handle_activity_cleanup)
     job_queue.register_handler("metadata_sync", _handle_metadata_sync)
+    job_queue.register_handler("folder_album_sync", _handle_folder_album_sync)

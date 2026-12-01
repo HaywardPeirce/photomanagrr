@@ -20,6 +20,7 @@ from app.schemas.plex import (
 )
 from app.services import (
     job_queue,
+    library_root_service,
     metadata_service,
     plex_service,
     settings_service,
@@ -40,9 +41,41 @@ class ConversionDefaultsUpdate(BaseModel):
     default_convert_quality: int | None = Field(default=None, ge=1, le=100)
 
 
+def _with_configured_label(roots: list[LibraryRoot]) -> list[LibraryRoot]:
+    for root in roots:
+        root.configured_label = library_root_service.configured_label(root)
+    return roots
+
+
 @router.get("/library-roots", response_model=list[LibraryRootOut])
 def list_library_roots(db: DBSession = Depends(get_db)) -> list[LibraryRoot]:
-    return db.query(LibraryRoot).order_by(LibraryRoot.label).all()
+    return _with_configured_label(db.query(LibraryRoot).order_by(LibraryRoot.label).all())
+
+
+class LibraryRootUpdate(BaseModel):
+    # Null (or the .env name) goes back to the name from .env.
+    label: str | None = Field(default=None, max_length=200)
+
+
+@router.patch("/library-roots/{root_id}", response_model=LibraryRootOut)
+def update_library_root(
+    root_id: int, payload: LibraryRootUpdate, db: DBSession = Depends(get_db)
+) -> LibraryRoot:
+    root = db.get(LibraryRoot, root_id)
+    if root is None:
+        raise HTTPException(status_code=404, detail="Library root not found")
+    if payload.label is not None and not payload.label.strip():
+        raise HTTPException(status_code=400, detail="Enter a name")
+    old = root.label
+    library_root_service.rename(db, root, payload.label)
+    if root.label != old:
+        record_activity(
+            db,
+            "settings_changed",
+            f'Renamed library root "{old}" to "{root.label}"',
+            data={"libraryRootId": root.id, "from": old, "to": root.label},
+        )
+    return _with_configured_label([root])[0]
 
 
 class MediaPathsOut(BaseModel):
@@ -124,7 +157,7 @@ def trigger_plex_refresh(db: DBSession = Depends(get_db)) -> dict:
     if not (settings.plex_base_url and settings.plex_token and settings.plex_section_id):
         raise HTTPException(
             status_code=400,
-            detail="Plex server URL, token, and library section must be configured first.",
+            detail="Set the Plex server URL, token and library first.",
         )
     ok = plex_service.refresh_section(
         settings.plex_base_url, settings.plex_token, settings.plex_section_id

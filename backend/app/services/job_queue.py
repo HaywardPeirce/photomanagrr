@@ -80,6 +80,7 @@ _JOB_LABELS = {
     "thumbnail_regen": "Thumbnail regeneration",
     "activity_cleanup": "Activity cleanup",
     "metadata_sync": "Metadata update",
+    "folder_album_sync": "Folder album sync",
 }
 
 

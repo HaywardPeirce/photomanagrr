@@ -12,7 +12,10 @@ class LibraryRoot(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     root_key: Mapped[str] = mapped_column(String, unique=True, nullable=False)
+    # The name shown everywhere: custom_label if one was given in Settings,
+    # otherwise LIBRARY_ROOT_<KEY>_LABEL (see library_root_service).
     label: Mapped[str] = mapped_column(String, nullable=False)
+    custom_label: Mapped[str | None] = mapped_column(String, nullable=True)
     container_path: Mapped[str] = mapped_column(String, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_scan_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)

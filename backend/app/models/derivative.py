@@ -28,6 +28,13 @@ class Derivative(Base):
     # Ordered list of edit ops that produced THIS node from its parent (not cumulative)
     ops_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_current_viewable: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # For a version decoded straight from the original (no parent): the EXIF
+    # orientation its pixels did NOT have applied. Versions made before
+    # decoding applied it kept the stored pixels; 1 for everything since.
+    # Used to map face boxes onto the version (see photo_frames).
+    unapplied_orientation: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
     created_by_job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 

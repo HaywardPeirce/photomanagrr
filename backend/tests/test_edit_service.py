@@ -81,8 +81,12 @@ def test_render_edit_can_branch_from_non_latest_derivative(tmp_path):
         )
         assert branch.parent_derivative_id == original_convert.id
 
-        all_derivatives = db.query(Derivative).filter(Derivative.photo_id == photo_id).all()
-        # original_convert + 2 edits + 1 thumbnail from render_edit's internal decode? none here
-        assert len(all_derivatives) == 3
+        versions = (
+            db.query(Derivative)
+            .filter(Derivative.photo_id == photo_id, Derivative.kind != "thumbnail")
+            .all()
+        )
+        # original_convert + 2 edits (each edit also replaces the thumbnail)
+        assert len(versions) == 3
     finally:
         db.close()

@@ -1,20 +1,7 @@
-import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Loader2, RotateCcw } from 'lucide-react'
+import { Loader2, RotateCcw, type LucideIcon } from 'lucide-react'
 import type { Job } from '../api/client'
 import { isJobActive, type JobTrigger } from '../lib/useJobs'
-import { formatElapsed, parseServerDate } from '../lib/serverDate'
-
-function useNow(enabled: boolean, intervalMs = 1000): number {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!enabled) return
-    setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), intervalMs)
-    return () => clearInterval(id)
-  }, [enabled, intervalMs])
-  return now
-}
 
 function lastRunFailed(job: Job | null): boolean {
   return job?.status === 'failed' || job?.status === 'interrupted'
@@ -30,11 +17,14 @@ interface JobButtonProps {
   retryLabel?: string
   disabled?: boolean
   className?: string
+  /** Shown before the label while idle (e.g. Play for "Run now"). */
+  icon?: LucideIcon
 }
 
 /** A button that starts a server-side job and then shows that job's state:
- *  spinner + "Scanning… 120 / 450" (or elapsed time when the total isn't
- *  known), and a retry label once the last run failed. */
+ *  spinner + "Scanning… 120 / 450" (just "Scanning…" until the total is
+ *  known; JobStatusLine says what it's doing meanwhile), and a retry label
+ *  once the last run failed. */
 export function JobButton({
   trigger,
   idleLabel,
@@ -42,10 +32,10 @@ export function JobButton({
   retryLabel,
   disabled,
   className,
+  icon: Icon,
 }: JobButtonProps) {
   const { job, isActive } = trigger
   const runningJob = isActive && job?.status === 'running' ? job : null
-  const now = useNow(runningJob !== null && !runningJob.progress_total)
 
   let label = idleLabel
   if (isActive) {
@@ -53,9 +43,6 @@ export function JobButton({
       label = 'Queued…'
     } else if (runningJob && runningJob.progress_total > 0) {
       label = `${activeLabel}… ${runningJob.progress_current} / ${runningJob.progress_total}`
-    } else if (runningJob?.started_at) {
-      const elapsed = now - parseServerDate(runningJob.started_at).getTime()
-      label = `${activeLabel}… ${formatElapsed(elapsed)}`
     } else {
       label = `${activeLabel}…`
     }
@@ -72,8 +59,10 @@ export function JobButton({
     >
       {isActive ? (
         <Loader2 className="h-4 w-4 shrink-0 animate-spin" strokeWidth={2} />
+      ) : retryLabel && lastRunFailed(job) ? (
+        <RotateCcw className="h-4 w-4 shrink-0" strokeWidth={2} />
       ) : (
-        retryLabel && lastRunFailed(job) && <RotateCcw className="h-4 w-4 shrink-0" strokeWidth={2} />
+        Icon && <Icon className="h-4 w-4 shrink-0" strokeWidth={2} />
       )}
       {label}
     </button>
@@ -100,7 +89,7 @@ export function JobStatusLine({ trigger }: { trigger: JobTrigger }) {
     return (
       <p className="text-xs text-red-600 dark:text-red-400">
         Last run failed: {firstLine}{' '}
-        <Link to={`/logs?runId=${job.id}`} className="underline underline-offset-2">
+        <Link to={`/settings/logs?runId=${job.id}`} className="underline underline-offset-2">
           Details
         </Link>
       </p>
@@ -120,7 +109,7 @@ export function JobStatusLine({ trigger }: { trigger: JobTrigger }) {
         className={`text-xs ${partial ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500 dark:text-gray-400'}`}
       >
         Last run: {job.summary}{' '}
-        <Link to={`/logs?runId=${job.id}`} className="underline underline-offset-2">
+        <Link to={`/settings/logs?runId=${job.id}`} className="underline underline-offset-2">
           {partial ? 'See what failed' : 'Activity'}
         </Link>
       </p>

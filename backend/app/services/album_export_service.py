@@ -1,6 +1,5 @@
 import os
 import re
-import shutil
 from collections.abc import Callable
 
 from sqlalchemy.orm import Session as DBSession
@@ -15,18 +14,21 @@ _UNSAFE_FOLDER_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 _MAX_FOLDER_NAME = 100
 
 
-def folder_name_for(db: DBSession, name: str, album_id: int | None) -> str:
+def folder_name_for(
+    db: DBSession, name: str, album_id: int | None, parent_id: int | None = None
+) -> str:
     """The Plex album folder name: the album's own name (Plex shows folder
-    names as album names), made filesystem-safe and unique among albums,
-    ignoring case so it also works on case-insensitive filesystems."""
+    names as album names), made filesystem-safe and unique among its sibling
+    albums, ignoring case so it also works on case-insensitive filesystems."""
     base = _UNSAFE_FOLDER_CHARS.sub(" ", name)
     base = re.sub(r"\s+", " ", base).strip().strip(".")[:_MAX_FOLDER_NAME].strip() or "Album"
-    taken = {
-        slug.lower()
-        for (slug,) in db.query(Album.export_slug).filter(
-            Album.export_slug.isnot(None), Album.id != (album_id or -1)
-        )
-    }
+    siblings = db.query(Album.export_slug).filter(
+        Album.export_slug.isnot(None), Album.id != (album_id or -1)
+    )
+    siblings = siblings.filter(
+        Album.parent_id.is_(None) if parent_id is None else Album.parent_id == parent_id
+    )
+    taken = {slug.lower() for (slug,) in siblings}
     candidate, n = base, 2
     while candidate.lower() in taken:
         candidate = f"{base} ({n})"
@@ -34,9 +36,83 @@ def folder_name_for(db: DBSession, name: str, album_id: int | None) -> str:
     return candidate
 
 
-def _album_export_dir(album: Album) -> str:
-    settings = get_settings()
-    return os.path.join(settings.plex_export_dir, "albums", album.export_slug)
+def _albums_dir() -> str:
+    return os.path.join(get_settings().plex_export_dir, "albums")
+
+
+def ancestors(db: DBSession, album: Album) -> list[Album]:
+    """Parent first, then up to the top level."""
+    chain: list[Album] = []
+    seen = {album.id}
+    parent_id = album.parent_id
+    while parent_id is not None and parent_id not in seen:
+        parent = db.get(Album, parent_id)
+        if parent is None:
+            break
+        chain.append(parent)
+        seen.add(parent.id)
+        parent_id = parent.parent_id
+    return chain
+
+
+def descendants(db: DBSession, album: Album) -> list[Album]:
+    """Every album below this one, breadth-first."""
+    found: list[Album] = []
+    frontier = [album.id]
+    seen = {album.id}
+    while frontier:
+        children = db.query(Album).filter(Album.parent_id.in_(frontier)).order_by(Album.id).all()
+        children = [child for child in children if child.id not in seen]
+        found.extend(children)
+        seen.update(child.id for child in children)
+        frontier = [child.id for child in children]
+    return found
+
+
+def _album_export_dir(db: DBSession, album: Album) -> str:
+    """Nested to mirror the album tree: albums/<top>/<...>/<album>."""
+    chain = [album, *ancestors(db, album)]
+    return os.path.join(_albums_dir(), *(a.export_slug or "" for a in reversed(chain)))
+
+
+def needs_export_folder(db: DBSession, album: Album) -> bool:
+    """A Plex album needs a folder, and so does any album with a Plex album
+    somewhere below it (to hold that album's folder)."""
+    return album.mode == "plex_visible" or any(
+        child.mode == "plex_visible" for child in descendants(db, album)
+    )
+
+
+def ensure_export_slugs(db: DBSession, album: Album) -> None:
+    """Gives the album and everything above it a folder name, top-down so
+    each name is unique among its siblings. Call before exporting."""
+    for item in reversed([album, *ancestors(db, album)]):
+        if item.export_slug is None:
+            item.export_slug = folder_name_for(db, item.name, item.id, item.parent_id)
+            db.flush()
+
+
+def release_export_slugs(db: DBSession, album: Album | None) -> None:
+    """Frees the folder names of the album and its ancestors once nothing
+    at or below them is in Plex any more."""
+    if album is None:
+        return
+    for item in [album, *ancestors(db, album)]:
+        if item.export_slug is not None and not needs_export_folder(db, item):
+            item.export_slug = None
+    db.flush()
+
+
+def prune_empty_folders() -> None:
+    """Removes folders left empty under the Plex albums folder after albums
+    were moved, merged or taken out of Plex. Only empty folders are removed,
+    so nothing still in use can be touched."""
+    albums_dir = _albums_dir()
+    if not os.path.isdir(albums_dir):
+        return
+    for dirpath, _dirnames, _filenames in os.walk(albums_dir, topdown=False):
+        if dirpath != albums_dir and not os.listdir(dirpath):
+            os.rmdir(dirpath)
 
 
 def _remove_symlink(path: str | None) -> None:
@@ -85,7 +161,8 @@ def export_photo_to_album(
         )
 
     settings = get_settings()
-    album_dir = _album_export_dir(album)
+    ensure_export_slugs(db, album)
+    album_dir = _album_export_dir(db, album)
     os.makedirs(album_dir, exist_ok=True)
 
     ext = "jpg" if current.format == "JPEG" else current.format.lower()
@@ -139,40 +216,72 @@ def export_album(
 
 
 def rename_export_folder(db: DBSession, album: Album) -> None:
-    """Called after a rename: moves a Plex album's folder to the new name so
-    Plex shows it. The symlinks inside are relative to the folder and stay
-    at the same depth, so they keep resolving after the move."""
-    if album.mode != "plex_visible" or album.export_slug is None:
+    """Called after a rename: moves the album's folder to the new name so
+    Plex shows it. Everything below moves with it, and the symlinks stay at
+    the same depth, so their relative targets keep resolving."""
+    if album.export_slug is None:
         return
-    new_slug = folder_name_for(db, album.name, album.id)
+    new_slug = folder_name_for(db, album.name, album.id, album.parent_id)
     if new_slug == album.export_slug:
         return
-    old_dir = _album_export_dir(album)
-    new_dir = os.path.join(os.path.dirname(old_dir), new_slug)
+    old_dir = _album_export_dir(db, album)
+    album.export_slug = new_slug
+    new_dir = _album_export_dir(db, album)
     if os.path.isdir(old_dir):
         os.rename(old_dir, new_dir)
-    album.export_slug = new_slug
-    for album_photo in db.query(AlbumPhoto).filter(AlbumPhoto.album_id == album.id):
-        if album_photo.exported_symlink_path:
-            album_photo.exported_symlink_path = os.path.join(
-                new_dir, os.path.basename(album_photo.exported_symlink_path)
-            )
+    subtree_ids = [album.id, *(a.id for a in descendants(db, album))]
+    for album_photo in db.query(AlbumPhoto).filter(AlbumPhoto.album_id.in_(subtree_ids)):
+        path = album_photo.exported_symlink_path
+        if path and (path == old_dir or path.startswith(old_dir + os.sep)):
+            album_photo.exported_symlink_path = new_dir + path[len(old_dir) :]
     db.commit()
 
 
+def rebuild_export(
+    db: DBSession,
+    album: Album,
+    job_id: int | None = None,
+    trigger: str = "manual",
+    log: Callable[[str], None] | None = None,
+) -> tuple[int, list[dict]]:
+    """Re-exports every Plex album at or below `album` into its current
+    place in the tree -- after a move, merge or flatten changed where their
+    folders belong. Each symlink is rewritten from its stored path, then
+    empty leftover folders are removed. Returns (exported, failures)."""
+    exported = 0
+    failures: list[dict] = []
+    for item in [album, *descendants(db, album)]:
+        if item.mode != "plex_visible":
+            continue
+        for album_photo in db.query(AlbumPhoto).filter(AlbumPhoto.album_id == item.id).all():
+            photo = db.get(Photo, album_photo.photo_id)
+            if photo is None:
+                continue
+            try:
+                if export_photo_to_album(db, item, album_photo, photo, job_id, trigger, log):
+                    exported += 1
+            except Exception as exc:  # noqa: BLE001 - one bad photo shouldn't stop the rest
+                db.rollback()
+                if log:
+                    log(f"  [failed] {photo.relative_path}: {exc}")
+                failures.append({"photoId": photo.id, "path": photo.relative_path})
+    prune_empty_folders()
+    return exported, failures
+
+
 def unexport_album(db: DBSession, album: Album) -> None:
-    """Removes the whole on-disk album folder (mode toggle plex_visible -> tool_only)."""
-    album_dir = _album_export_dir(album)
-    if os.path.isdir(album_dir):
-        shutil.rmtree(album_dir)
+    """Removes the album's own photo links from Plex (mode toggle
+    plex_visible -> tool_only, or deletion). Folders of Plex albums below it
+    are left alone; its folder goes once it's empty."""
     for album_photo in db.query(AlbumPhoto).filter(AlbumPhoto.album_id == album.id).all():
+        _remove_symlink(album_photo.exported_symlink_path)
         album_photo.exported_derivative_id = None
         album_photo.exported_symlink_path = None
         album_photo.exported_at = None
     # Free the name, unless Plex was turned back on before this ran.
-    if album.mode != "plex_visible":
-        album.export_slug = None
+    release_export_slugs(db, album)
     db.commit()
+    prune_empty_folders()
 
 
 def on_derivative_changed(

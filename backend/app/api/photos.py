@@ -4,6 +4,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.orm import Session as DBSession
 
 from app.db.session import get_db
+from app.db.utcnow import utcnow
 from app.models import Album, AlbumPhoto, Derivative, Job, Person, Photo, PhotoPerson, Tag
 from app.schemas.album import AlbumOut
 from app.schemas.convert import BulkConvertRequest, ConvertRequest
@@ -17,7 +18,13 @@ from app.schemas.photo import (
     PhotoUpdateRequest,
     RegionIn,
 )
-from app.services import conversion_service, job_queue, metadata_service, settings_service
+from app.services import (
+    conversion_service,
+    face_regions,
+    job_queue,
+    metadata_service,
+    settings_service,
+)
 from app.services.activity import record_activity
 
 # Photo fields that are written into converted copies' metadata.
@@ -55,6 +62,7 @@ def list_photos(
     from_: date | None = Query(None, alias="from"),
     to: date | None = None,
     person: list[int] | None = Query(None),
+    together: bool = False,
     tag: str | None = None,
     location: str | None = None,
     sort: str | None = None,
@@ -79,6 +87,7 @@ def list_photos(
         from_=datetime.combine(from_, datetime.min.time()) if from_ is not None else None,
         to=datetime.combine(to, datetime.max.time()) if to is not None else None,
         person=person,
+        together=together,
         tag=tag,
         location=location,
     )
@@ -322,8 +331,9 @@ def add_person_to_photo(
         pairing = PhotoPerson(photo_id=photo_id, person_id=person_id)
         db.add(pairing)
     if region is not None:
-        pairing.region_x, pairing.region_y = region.x, region.y
-        pairing.region_w, pairing.region_h = region.w, region.h
+        # Drawn on the current version; stored on the upright original.
+        face_regions.store_region(db, photo, pairing, (region.x, region.y, region.w, region.h))
+        pairing.region_set_at = utcnow()
     db.commit()
     if is_new or region is not None:
         if is_new:
@@ -377,6 +387,7 @@ def clear_person_region(photo_id: int, person_id: int, db: DBSession = Depends(g
     if pairing is None:
         raise HTTPException(status_code=404, detail="Person is not tagged on this photo")
     pairing.region_x = pairing.region_y = pairing.region_w = pairing.region_h = None
+    pairing.region_set_at = None
     db.commit()
     person = db.get(Person, person_id)
     record_activity(
@@ -423,7 +434,8 @@ def list_photo_derivatives(photo_id: int, db: DBSession = Depends(get_db)) -> li
 @router.get("/{photo_id}/preview-source", response_model=DerivativeOut)
 def get_preview_source(photo_id: int, db: DBSession = Depends(get_db)) -> Derivative:
     photo = _get_photo_or_404(db, photo_id)
-    return conversion_service.ensure_preview(db, photo)
+    # Edits apply on top of the current version, so preview that version.
+    return conversion_service.ensure_current_preview(db, photo)
 
 
 @router.get("/{photo_id}/albums", response_model=list[AlbumOut])

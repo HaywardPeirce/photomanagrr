@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Folder, Plus } from 'lucide-react'
-import { createAlbum, derivativeFileUrl, listAlbums } from '../api/client'
-import { AlbumModeBadge } from '../components/AlbumModeBadge'
+import { ListTree, Plus } from 'lucide-react'
+import { createAlbum, listAlbums } from '../api/client'
+import { AlbumCard } from '../components/AlbumCard'
 
 export function AlbumsPage() {
   const queryClient = useQueryClient()
@@ -26,14 +26,23 @@ export function AlbumsPage() {
     <div className="h-full overflow-auto p-5">
       <div className="mb-5 flex items-center justify-between">
         <h1 className="text-lg font-semibold text-gray-900 dark:text-gray-100">Albums</h1>
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" strokeWidth={2} />
-          New album
-        </button>
+        <div className="flex items-center gap-2">
+          <Link
+            to="/settings/folders"
+            className="flex items-center gap-1.5 rounded-lg border border-gray-300 px-3.5 py-2 text-sm font-medium hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
+          >
+            <ListTree className="h-4 w-4" strokeWidth={2} />
+            Organize
+          </Link>
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
+          >
+            <Plus className="h-4 w-4" strokeWidth={2} />
+            New album
+          </button>
+        </div>
       </div>
 
       {isLoading && <p className="text-sm text-gray-400">Loading…</p>}
@@ -41,35 +50,23 @@ export function AlbumsPage() {
         <p className="text-sm text-gray-400">No albums yet. Create one to get started.</p>
       )}
 
-      <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-        {(albums ?? []).map((album) => (
-          <Link
-            key={album.id}
-            to={`/albums/${album.id}`}
-            className="overflow-hidden rounded-xl border border-gray-200 transition-shadow hover:border-blue-400 hover:shadow-md dark:border-gray-800 dark:hover:border-blue-500"
-          >
-            <div className="flex aspect-square items-center justify-center bg-gray-100 dark:bg-gray-900">
-              {album.cover_thumbnail_derivative_id ? (
-                <img
-                  src={derivativeFileUrl(album.cover_thumbnail_derivative_id)}
-                  alt=""
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <Folder className="h-9 w-9 text-gray-300 dark:text-gray-700" strokeWidth={1.5} />
-              )}
-            </div>
-            <div className="p-3">
-              <p className="truncate text-sm font-medium text-gray-900 dark:text-gray-100">
-                {album.name}
-              </p>
-              <div className="mt-1.5 flex items-center justify-between text-xs text-gray-500">
-                <span>{album.photo_count} photo(s)</span>
-                <AlbumModeBadge mode={album.mode} />
-              </div>
-            </div>
+      {!isLoading && albums && albums.length === 0 && (
+        <p className="mt-2 text-xs text-gray-400">
+          To make albums from your library's folders automatically, see{' '}
+          <Link to="/settings/folders" className="text-blue-600 hover:underline dark:text-blue-400">
+            Settings → Folder albums
           </Link>
-        ))}
+          .
+        </p>
+      )}
+
+      {/* Sub-albums are reached through their parent, like folders. */}
+      <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+        {(albums ?? [])
+          .filter((album) => album.parent_id === null)
+          .map((album) => (
+            <AlbumCard key={album.id} album={album} />
+          ))}
       </div>
 
       {createOpen && (

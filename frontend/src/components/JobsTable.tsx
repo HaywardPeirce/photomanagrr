@@ -23,7 +23,7 @@ const STATUS_STYLES: Record<JobStatus, string> = {
   interrupted: 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300',
 }
 
-/** Jobs table + status filter + expandable error/log detail, on the Jobs page. */
+/** Jobs table + status filter + expandable error/log detail, on Settings > Jobs. */
 export function JobsTable() {
   const [statusFilter, setStatusFilter] = useState<(typeof STATUS_OPTIONS)[number]>('all')
   const [expandedId, setExpandedId] = useState<number | null>(null)
@@ -120,7 +120,7 @@ export function JobsTable() {
                           {job.log_text || 'No log output.'}
                         </pre>
                         <Link
-                          to={`/logs?runId=${job.id}`}
+                          to={`/settings/logs?runId=${job.id}`}
                           className="mt-2 inline-block text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
                         >
                           Activity from this run

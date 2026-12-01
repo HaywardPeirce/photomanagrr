@@ -6,7 +6,7 @@ import numpy as np
 import pillow_heif
 import rawpy
 import tifffile
-from PIL import Image, ImageCms
+from PIL import Image, ImageCms, ImageOps
 
 pillow_heif.register_heif_opener()
 
@@ -37,6 +37,10 @@ def decode_source(path: str) -> DecodedImage:
       (invert, level correction) precise for the scanned-negative use case.
       Falls back to Pillow for any TIFF variant tifffile can't parse.
     - Everything else (JPEG/PNG/HEIC via pillow-heif): Pillow.
+
+    The result is upright: the EXIF orientation is applied (LibRaw does it
+    for RAW), so a portrait camera JPEG isn't left lying on its side. Copies
+    never carry an orientation tag of their own (see metadata_service).
     """
     ext = Path(path).suffix.lower()
 
@@ -59,10 +63,36 @@ def _decode_raw(path: str) -> DecodedImage:
 
 def _decode_tiff(path: str) -> DecodedImage | None:
     try:
-        arr = tifffile.imread(path)
+        with tifffile.TiffFile(path) as tif:
+            arr = tif.asarray()
+            tag = tif.pages[0].tags.get("Orientation")
+            orientation = int(tag.value) if tag is not None else 1
     except Exception:  # noqa: BLE001 - any parse failure falls through to the Pillow path below
         return None
-    return _normalize_array(arr)
+    decoded = _normalize_array(arr)
+    decoded.array = _apply_orientation(decoded.array, orientation)
+    return decoded
+
+
+def _apply_orientation(arr: np.ndarray, orientation: int) -> np.ndarray:
+    """Turns stored pixels (H, W, C) the way an EXIF/TIFF orientation says
+    to show them -- the same as Pillow's ImageOps.exif_transpose, and the
+    point maps in photo_frames."""
+    if orientation == 2:
+        arr = arr[:, ::-1]
+    elif orientation == 3:
+        arr = arr[::-1, ::-1]
+    elif orientation == 4:
+        arr = arr[::-1, :]
+    elif orientation == 5:
+        arr = arr.transpose(1, 0, 2)
+    elif orientation == 6:
+        arr = np.rot90(arr, k=-1)
+    elif orientation == 7:
+        arr = arr.transpose(1, 0, 2)[::-1, ::-1]
+    elif orientation == 8:
+        arr = np.rot90(arr, k=1)
+    return np.ascontiguousarray(arr)
 
 
 def _normalize_array(arr: np.ndarray) -> DecodedImage:
@@ -81,6 +111,10 @@ def _normalize_array(arr: np.ndarray) -> DecodedImage:
 
 def _decode_with_pillow(path: str) -> DecodedImage:
     im = Image.open(path)
+    icc_profile = im.info.get("icc_profile")
+    im = ImageOps.exif_transpose(im)
+    if icc_profile:
+        im.info["icc_profile"] = icc_profile
     im = _convert_icc_to_srgb(im)
     if im.mode not in ("RGB", "L"):
         im = im.convert("RGB")

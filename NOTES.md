@@ -42,3 +42,39 @@ There's deliberately no Plex health check (logging requirements section 4
 asks for one per external dependency): Plex is optional here and an
 outage only delays Plex album refreshes, which Plex's own periodic scan
 covers. Revisit if Plex becomes more than a viewer.
+
+## Album tree and folder albums
+
+Albums form one tree (`albums.parent_id`); the Plex export mirrors it as
+nested folders under `plex-export/albums/`. An album's folder name
+(`export_slug`) is unique among its siblings and is set while the album or
+anything below it is a Plex album (a non-Plex parent still needs a folder to
+hold its Plex children). Moves, combines and flattens queue an
+`album_export` job with op `rebuild`, which rewrites each link from its
+stored path and then removes empty folders. Combine takes an optional
+`name` that renames the kept album before the rebuild is queued, so the
+rebuild links into the renamed folder.
+
+Folder albums (`app/services/folder_album_service.py`):
+
+- A `folder_album_rules` row says "make albums from this folder and
+  everything below it". Rules can't overlap. Every scan of a root with rules
+  queues a `folder_album_sync` job after its conversions.
+- `album_folders` maps each source folder to one album. Syncs follow the
+  mapping, not the folder tree, so reorganizing sticks: combine moves the
+  mappings to the target, flatten sets `include_subfolders` (new subfolders
+  join that album), and deleting an album leaves its mapping with no album
+  (the folder is left out; Settings → Folder albums can undo it).
+- A new folder goes under the album of its nearest mapped parent folder.
+- A folder album holds the photos directly in its mapped folders. Photos
+  added by a sync are `album_photos.source = 'folder'` and are removed when
+  they leave the folder; hand-added photos are `'manual'` and never removed.
+  Hand removals go in `album_photo_exclusions` so syncs don't re-add them.
+- Moved files: the scan matches a new path to a vanished or missing photo by
+  sha256 when exactly one old and one new file share the content (otherwise
+  both are kept as separate photos and the ambiguity is logged), and records
+  `photos.previous_relative_path`. The sync uses that to follow a renamed or
+  moved folder: its mapping (and those below it) point at the new path, and
+  an album still named after the old folder takes the new name.
+- Deleting a rule keeps its albums as ordinary albums (folder-added photos
+  become hand-added).

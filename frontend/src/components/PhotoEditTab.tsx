@@ -4,8 +4,10 @@ import { derivativeFileUrl, editPhoto, type Photo } from '../api/client'
 import { useJobTrigger } from '../lib/useJobs'
 import { isPhotoProcessing } from '../lib/photoProcessing'
 import { PhotoAdjustPanel } from './PhotoAdjustPanel'
-import { PhotoCropRotatePanel } from './PhotoCropRotatePanel'
+import { PhotoRotatePanel } from './PhotoRotatePanel'
+import { PhotoCropPanel } from './PhotoCropPanel'
 import type { EditOp } from '../lib/editOps'
+import { NO_GEOMETRY, geometryOps, type EditGeometry } from '../lib/editGeometry'
 
 interface PhotoEditTabProps {
   photo: Photo
@@ -17,16 +19,24 @@ async function fetchPreviewSource(photoId: number) {
   return res.json() as Promise<{ id: number }>
 }
 
-type SubMode = 'adjust' | 'crop'
+type SubMode = 'adjust' | 'rotate' | 'crop'
+
+const SUB_MODES: { key: SubMode; label: string }[] = [
+  { key: 'adjust', label: 'Adjust' },
+  { key: 'rotate', label: 'Rotate' },
+  { key: 'crop', label: 'Crop' },
+]
 
 export function PhotoEditTab({ photo }: PhotoEditTabProps) {
   const queryClient = useQueryClient()
   const [subMode, setSubMode] = useState<SubMode>('adjust')
   const [adjustOps, setAdjustOps] = useState<EditOp[]>([])
-  const [cropOps, setCropOps] = useState<EditOp[]>([])
+  const [geometry, setGeometry] = useState<EditGeometry>(NO_GEOMETRY)
 
+  // Keyed on the current version: after Apply or a History restore the
+  // editor previews the version the next edit will be applied to.
   const { data: preview } = useQuery({
-    queryKey: ['preview-source', photo.id],
+    queryKey: ['preview-source', photo.id, photo.current_derivative_id],
     queryFn: () => fetchPreviewSource(photo.id),
   })
 
@@ -35,18 +45,23 @@ export function PhotoEditTab({ photo }: PhotoEditTabProps) {
   const apply = useJobTrigger({
     scope: { type: 'edit_render', targetType: 'photo', targetId: photo.id },
     start: () => {
-      // Geometry ops (crop/rotate) apply before color ops -- a crop expressed
-      // in normalized coords should act on the un-color-adjusted frame either
-      // way, but keeping a fixed order matches what the backend replays.
-      const ops = [...cropOps, ...adjustOps]
+      // Geometry ops (rotate, then crop) apply before color ops -- a crop
+      // expressed in normalized coords should act on the un-color-adjusted
+      // frame either way, but keeping a fixed order matches what the backend
+      // replays.
+      const ops = [...geometryOps(geometry), ...adjustOps]
       return editPhoto(photo.id, photo.current_derivative_id, ops)
     },
     onFinished: () => {
       queryClient.invalidateQueries({ queryKey: ['photo', photo.id] })
       queryClient.invalidateQueries({ queryKey: ['photos'] })
       queryClient.invalidateQueries({ queryKey: ['derivatives', photo.id] })
+      // Album covers use the photo's thumbnail, which follows the edit.
+      queryClient.invalidateQueries({ queryKey: ['albums'] })
+      queryClient.invalidateQueries({ queryKey: ['album'] })
+      queryClient.invalidateQueries({ queryKey: ['album-photos'] })
       setAdjustOps([])
-      setCropOps([])
+      setGeometry(NO_GEOMETRY)
     },
     trackLastResult: false,
   })
@@ -57,41 +72,51 @@ export function PhotoEditTab({ photo }: PhotoEditTabProps) {
 
   const previewUrl = derivativeFileUrl(preview.id)
   const isApplying = apply.isActive
-  const hasChanges = adjustOps.length > 0 || cropOps.length > 0
+  const hasChanges = adjustOps.length > 0 || geometryOps(geometry).length > 0
 
   return (
     <div className="space-y-5">
       <div className="flex gap-1.5">
-        <button
-          type="button"
-          onClick={() => setSubMode('adjust')}
-          className={`flex-1 rounded-lg px-3.5 py-2 text-xs font-medium ${
-            subMode === 'adjust'
-              ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
-              : 'border border-gray-300 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800'
-          }`}
-        >
-          Adjust
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubMode('crop')}
-          className={`flex-1 rounded-lg px-3.5 py-2 text-xs font-medium ${
-            subMode === 'crop'
-              ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
-              : 'border border-gray-300 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800'
-          }`}
-        >
-          Crop &amp; Rotate
-        </button>
+        {SUB_MODES.map((mode) => (
+          <button
+            key={mode.key}
+            type="button"
+            onClick={() => setSubMode(mode.key)}
+            className={`flex-1 rounded-lg px-3.5 py-2 text-xs font-medium ${
+              subMode === mode.key
+                ? 'bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900'
+                : 'border border-gray-300 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800'
+            }`}
+          >
+            {mode.label}
+          </button>
+        ))}
       </div>
 
-      {/* Conditionally rendered (not just CSS-hidden): react-easy-crop measures
-          its container on mount and reports NaN geometry when hidden via
-          display:none, which would otherwise leak a garbage crop op into the
-          payload even when the user never opened this panel. */}
-      {subMode === 'adjust' && <PhotoAdjustPanel imageUrl={previewUrl} onOpsChange={setAdjustOps} />}
-      {subMode === 'crop' && <PhotoCropRotatePanel imageUrl={previewUrl} onOpsChange={setCropOps} />}
+      {/* Adjust stays mounted (just hidden) so its sliders keep their values
+          while another panel is open. The crop panel is conditionally
+          rendered instead: react-easy-crop measures its container on mount
+          and reports NaN geometry when hidden via display:none. */}
+      <div className={subMode === 'adjust' ? '' : 'hidden'}>
+        <PhotoAdjustPanel imageUrl={previewUrl} onOpsChange={setAdjustOps} />
+      </div>
+      {subMode === 'rotate' && (
+        <PhotoRotatePanel
+          imageUrl={previewUrl}
+          geometry={geometry}
+          onRotate={(steps) =>
+            // A crop is drawn on the rotated photo, so it can't carry over.
+            setGeometry({ ...NO_GEOMETRY, rotationSteps: steps })
+          }
+        />
+      )}
+      {subMode === 'crop' && (
+        <PhotoCropPanel
+          imageUrl={previewUrl}
+          geometry={geometry}
+          onChange={(update) => setGeometry((g) => ({ ...g, ...update }))}
+        />
+      )}
 
       <button
         type="button"

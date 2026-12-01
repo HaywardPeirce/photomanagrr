@@ -217,3 +217,85 @@ def test_scan_raises_on_missing_root_path(tmp_path):
             pass
     finally:
         db.close()
+
+
+def test_scan_follows_a_moved_folder_by_content(tmp_path):
+    (tmp_path / "1974").mkdir()
+    (tmp_path / "1974" / "slide.jpg").write_bytes(_MINIMAL_JPEG)
+    db = SessionLocal()
+    try:
+        root = _make_root(tmp_path, db)
+        scan_service.scan_library_root(db, root)
+        photo = db.query(Photo).one()
+        photo.notes = "Grandma's house"
+        db.commit()
+
+        os.rename(tmp_path / "1974", tmp_path / "1974 Christmas")
+        new_ids = scan_service.scan_library_root(db, root)
+
+        photos = db.query(Photo).all()
+        assert len(photos) == 1
+        assert photos[0].id == photo.id
+        assert photos[0].relative_path == os.path.join("1974 Christmas", "slide.jpg")
+        assert photos[0].notes == "Grandma's house"
+        assert not photos[0].is_missing
+        assert new_ids == []  # same content, nothing to re-convert
+    finally:
+        db.close()
+
+
+def test_scan_follows_a_photo_already_flagged_missing(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(_MINIMAL_JPEG)
+    db = SessionLocal()
+    try:
+        root = _make_root(tmp_path, db)
+        scan_service.scan_library_root(db, root)
+        os.remove(tmp_path / "a.jpg")
+        scan_service.scan_library_root(db, root)
+
+        (tmp_path / "b.jpg").write_bytes(_MINIMAL_JPEG)
+        scan_service.scan_library_root(db, root)
+
+        photo = db.query(Photo).one()
+        assert photo.relative_path == "b.jpg"
+        assert not photo.is_missing
+    finally:
+        db.close()
+
+
+def test_scan_treats_a_copy_as_a_new_photo_when_the_original_is_still_there(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(_MINIMAL_JPEG)
+    db = SessionLocal()
+    try:
+        root = _make_root(tmp_path, db)
+        scan_service.scan_library_root(db, root)
+        (tmp_path / "copy.jpg").write_bytes(_MINIMAL_JPEG)
+        scan_service.scan_library_root(db, root)
+
+        paths = sorted(p.relative_path for p in db.query(Photo))
+        assert paths == ["a.jpg", "copy.jpg"]
+        assert not any(p.is_missing for p in db.query(Photo))
+    finally:
+        db.close()
+
+
+def test_scan_does_not_guess_when_a_move_is_ambiguous(tmp_path):
+    (tmp_path / "a.jpg").write_bytes(_MINIMAL_JPEG)
+    db = SessionLocal()
+    try:
+        root = _make_root(tmp_path, db)
+        scan_service.scan_library_root(db, root)
+        original_id = db.query(Photo).one().id
+
+        os.remove(tmp_path / "a.jpg")
+        (tmp_path / "b.jpg").write_bytes(_MINIMAL_JPEG)
+        (tmp_path / "c.jpg").write_bytes(_MINIMAL_JPEG)
+        scan_service.scan_library_root(db, root)
+
+        original = db.get(Photo, original_id)
+        assert original.relative_path == "a.jpg"
+        assert original.is_missing
+        new_paths = sorted(p.relative_path for p in db.query(Photo).filter(Photo.id != original_id))
+        assert new_paths == ["b.jpg", "c.jpg"]
+    finally:
+        db.close()

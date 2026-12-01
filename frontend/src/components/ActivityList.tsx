@@ -30,7 +30,7 @@ function entityLink(entry: ActivityEntry): { to: string; label: string } | null 
     case 'person':
       return { to: `/people/${id}`, label: `Person #${id}` }
     case 'job':
-      return { to: '/jobs', label: `Job #${id}` }
+      return { to: '/settings/jobs', label: `Job #${id}` }
     default:
       return null
   }
@@ -100,7 +100,7 @@ function ActivityRow({
               )}
               {runId && (
                 <Link
-                  to={`/logs?runId=${runId}`}
+                  to={`/settings/logs?runId=${runId}`}
                   className="font-medium text-blue-600 hover:underline dark:text-blue-400"
                 >
                   Everything from run #{runId}
@@ -162,7 +162,7 @@ export function EntityActivity({
       <div className="mb-2.5 flex items-center justify-between">
         <span className="text-xs font-medium uppercase tracking-wide text-gray-500">Activity</span>
         <Link
-          to={`/logs?entityType=${entityType}&entityId=${entityId}`}
+          to={`/settings/logs?entityType=${entityType}&entityId=${entityId}`}
           className="flex items-center gap-1 text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
         >
           View all in Logs

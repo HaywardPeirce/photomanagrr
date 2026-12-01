@@ -33,6 +33,9 @@ class Photo(Base):
     # The file's mtime at the last scan. With size_bytes it lets a rescan skip
     # unchanged files without re-reading them to hash (null until rescanned).
     source_mtime: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Where the file was before the scan last saw it move (same content, new
+    # path). Lets folder albums follow a renamed or moved folder.
+    previous_relative_path: Mapped[str | None] = mapped_column(String, nullable=True)
     format: Mapped[str] = mapped_column(String, nullable=False)
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)

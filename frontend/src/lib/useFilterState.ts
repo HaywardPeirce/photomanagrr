@@ -7,6 +7,8 @@ export interface LibraryFilters {
   to: string
   format: string
   person: string
+  /** '1': only photos with all of `person`, not any of them. */
+  together: string
   tag: string
   location: string
   sort: string
@@ -18,6 +20,7 @@ const FIELD_KEYS: (keyof LibraryFilters)[] = [
   'to',
   'format',
   'person',
+  'together',
   'tag',
   'location',
   'sort',
@@ -33,6 +36,7 @@ export function useFilterState() {
       to: searchParams.get('to') ?? '',
       format: searchParams.get('format') ?? '',
       person: searchParams.get('person') ?? '',
+      together: searchParams.get('together') ?? '',
       tag: searchParams.get('tag') ?? '',
       location: searchParams.get('location') ?? '',
       sort: searchParams.get('sort') ?? '',
@@ -47,6 +51,11 @@ export function useFilterState() {
           const next = new URLSearchParams(prev)
           if (value) next.set(key, value)
           else next.delete(key)
+          // "Together" only means something with two or more people picked;
+          // dropping it then keeps it from coming back on by itself later.
+          if (key === 'person' && value.split(',').filter(Boolean).length < 2) {
+            next.delete('together')
+          }
           return next
         },
         { replace: true },

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, FileX, ImageOff, X } from 'lucide-react'
-import { convertPhoto, getPhoto } from '../api/client'
-import { useJobTrigger } from '../lib/useJobs'
-import { JobButton } from './JobButton'
+import { useQuery } from '@tanstack/react-query'
+import { ChevronLeft, ChevronRight, FileX, History, ImageOff, X } from 'lucide-react'
+import { getPhoto, listPhotoDerivatives } from '../api/client'
 import { isPhotoProcessing } from '../lib/photoProcessing'
+import { photoVersions, versionLabel } from '../lib/photoVersions'
+import { parseServerDate } from '../lib/serverDate'
 import { PhotoProcessingOverlay } from './PhotoProcessingState'
 import { PhotoInfoTab } from './PhotoInfoTab'
 import { PhotoEditTab } from './PhotoEditTab'
@@ -26,12 +26,10 @@ type Tab = (typeof TABS)[number]
 
 export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: PhotoDetailOverlayProps) {
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const tabParam = searchParams.get('tab')
   const tab: Tab = TABS.includes(tabParam as Tab) ? (tabParam as Tab) : 'info'
 
-  const [convertFormat, setConvertFormat] = useState<'JPEG' | 'AVIF'>('JPEG')
   const [facesDrawingEnabled, setFacesDrawingEnabled] = useState(false)
   const [pendingRegion, setPendingRegion] = useState<NormalizedRegion | null>(null)
 
@@ -41,25 +39,52 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
     refetchInterval: (query) => (query.state.data && isPhotoProcessing(query.state.data) ? 2000 : false),
   })
 
-  const convert = useJobTrigger({
-    scope: { type: 'convert', targetType: 'photo', targetId: photoId },
-    start: () => convertPhoto(photoId, { format: convertFormat }),
-    onFinished: () => {
-      queryClient.invalidateQueries({ queryKey: ['photo', photoId] })
-      queryClient.invalidateQueries({ queryKey: ['photos'] })
-    },
-    trackLastResult: false,
+  // An earlier version picked on the History tab (?version=<id>), shown in
+  // place of the current one. Only one of this photo's versions counts.
+  const versionParam = Number(searchParams.get('version')) || null
+  const { data: derivatives } = useQuery({
+    queryKey: ['derivatives', photoId],
+    queryFn: () => listPhotoDerivatives(photoId),
+    enabled: versionParam !== null,
   })
+  const viewedVersion =
+    photoVersions(derivatives).find((d) => d.id === versionParam && !d.is_current_viewable) ??
+    null
+
+  // A stale or foreign version (e.g. after moving to the next photo, or once
+  // it's been restored) is dropped from the URL.
+  useEffect(() => {
+    if (versionParam !== null && derivatives && !viewedVersion) {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          params.delete('version')
+          return params
+        },
+        { replace: true },
+      )
+    }
+  }, [versionParam, derivatives, viewedVersion, setSearchParams])
 
   function setTab(next: Tab) {
     setSearchParams(
       (prev) => {
         const params = new URLSearchParams(prev)
         params.set('tab', next)
+        // Viewing an earlier version belongs to the History tab.
+        params.delete('version')
         return params
       },
       { replace: true },
     )
+  }
+
+  function backToCurrent() {
+    setSearchParams((prev) => {
+      const params = new URLSearchParams(prev)
+      params.delete('version')
+      return params
+    })
   }
 
   function close() {
@@ -106,7 +131,9 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
         <X className="h-5 w-5" strokeWidth={2} />
       </button>
 
-      <div className="relative flex flex-1 items-center justify-center bg-black md:basis-2/3">
+      {/* A size container, so the photo can be capped at the pane's height
+          (100cqh) as well as its width. */}
+      <div className="relative flex flex-1 items-center justify-center bg-black [container-type:size] md:basis-2/3">
         {/* Inside the photo pane, so they flank the photo rather than the page. */}
         <button
           type="button"
@@ -127,6 +154,7 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
         {photo?.current_derivative_id ? (
           <PhotoFaceCanvas
             photo={photo}
+            versionId={viewedVersion?.id}
             drawingEnabled={tab === 'faces' && facesDrawingEnabled}
             onRegionDrawn={(region) => {
               setPendingRegion(region)
@@ -137,6 +165,22 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
           (!photo || photo.processing_status === 'ready') && (
             <ImageOff className="h-16 w-16 text-gray-600" strokeWidth={1.25} />
           )
+        )}
+        {viewedVersion && (
+          <div className="absolute inset-x-0 top-0 z-40 flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 bg-amber-100/95 px-14 py-2 text-sm text-amber-900 backdrop-blur-sm dark:bg-amber-950/90 dark:text-amber-200">
+            <History className="h-4 w-4 shrink-0" strokeWidth={2} />
+            <span className="min-w-0">
+              Viewing an earlier version: {versionLabel(viewedVersion)},{' '}
+              {parseServerDate(viewedVersion.created_at).toLocaleString()}
+            </span>
+            <button
+              type="button"
+              onClick={backToCurrent}
+              className="shrink-0 rounded-lg bg-amber-900/10 px-2.5 py-1 text-xs font-medium hover:bg-amber-900/20 dark:bg-amber-200/10 dark:hover:bg-amber-200/20"
+            >
+              Back to current
+            </button>
+          </div>
         )}
         {photo && (
           <PhotoProcessingOverlay
@@ -177,48 +221,18 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
                 </p>
               )}
               <PhotoInfoTab photo={photo} />
-
-              <div className="mt-5 border-t border-gray-200 pt-5 dark:border-gray-800">
-                <p className="mb-2.5 text-xs font-medium uppercase tracking-wide text-gray-500">
-                  Viewable version
-                </p>
-                {photo.current_derivative_id ? (
-                  <p className="mb-2.5 text-xs text-gray-400">A converted viewable version exists.</p>
-                ) : (
-                  <p className="mb-2.5 text-xs text-gray-400">
-                    No converted viewable version yet -- convert this archival file for browsing/Plex.
-                  </p>
-                )}
-                {photo.processing_status === 'failed' && (
-                  <p className="mb-2.5 text-xs text-red-600 dark:text-red-400">
-                    Last conversion failed: {photo.processing_error ?? 'unknown error'}
-                  </p>
-                )}
-                <div className="flex items-center gap-2">
-                  <select
-                    value={convertFormat}
-                    onChange={(e) => setConvertFormat(e.target.value as 'JPEG' | 'AVIF')}
-                    className="rounded-lg border border-gray-300 px-2.5 py-2 text-sm dark:border-gray-700 dark:bg-gray-900"
+              {photo.processing_status === 'failed' && (
+                <p className="mt-5 text-xs text-red-600 dark:text-red-400">
+                  Converting this photo failed: {photo.processing_error ?? 'unknown error'}.{' '}
+                  <button
+                    type="button"
+                    onClick={() => setTab('history')}
+                    className="underline underline-offset-2"
                   >
-                    <option value="JPEG">JPEG</option>
-                    <option value="AVIF">AVIF</option>
-                  </select>
-                  <JobButton
-                    trigger={convert}
-                    idleLabel={
-                      photo.processing_status === 'failed'
-                        ? 'Retry convert'
-                        : photo.current_derivative_id
-                          ? 'Re-convert'
-                          : 'Convert'
-                    }
-                    activeLabel="Converting"
-                    // Already being converted by the import job, or nothing to convert from.
-                    disabled={isPhotoProcessing(photo) || photo.is_missing}
-                    className="rounded-lg bg-blue-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-blue-700"
-                  />
-                </div>
-              </div>
+                    Try again on the History tab
+                  </button>
+                </p>
+              )}
             </>
           )}
           {photo && tab === 'faces' && (
@@ -235,7 +249,7 @@ export function PhotoDetailOverlay({ photoId, backHref, onNavigateSibling }: Pho
           )}
           {photo && tab === 'edit' && <PhotoEditTab photo={photo} />}
           {photo && tab === 'albums' && <PhotoAlbumsTab photoId={photo.id} />}
-          {photo && tab === 'history' && <PhotoHistoryTab photoId={photo.id} />}
+          {photo && tab === 'history' && <PhotoHistoryTab photo={photo} />}
         </div>
       </div>
     </div>

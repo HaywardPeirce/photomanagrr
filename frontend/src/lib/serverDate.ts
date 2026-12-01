@@ -6,17 +6,6 @@ export function parseServerDate(iso: string): Date {
   return new Date(/[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`)
 }
 
-/** 0:42, 12:05, 1:02:03 */
-export function formatElapsed(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000))
-  const hours = Math.floor(totalSeconds / 3600)
-  const minutes = Math.floor((totalSeconds % 3600) / 60)
-  const seconds = String(totalSeconds % 60).padStart(2, '0')
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}`
-    : `${minutes}:${seconds}`
-}
-
 /** "just now", "5 min ago", "3 h ago", "2 d ago" -- for activity timestamps,
  *  shown next to the absolute time. */
 export function formatRelative(date: Date, now: number = Date.now()): string {

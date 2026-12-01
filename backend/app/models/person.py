@@ -15,4 +15,9 @@ class Person(Base):
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Non-null => this row is a merged-away alias (kept for audit trail), see People merge in Settings.
     merged_into_id: Mapped[int | None] = mapped_column(ForeignKey("people.id"), nullable=True)
+    # Their face box on this photo is the profile picture; null means the
+    # first face box drawn for them (people_service.profile_face).
+    profile_photo_id: Mapped[int | None] = mapped_column(
+        ForeignKey("photos.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

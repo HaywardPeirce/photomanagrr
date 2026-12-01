@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { addPhotosToAlbum, createAlbum, listAlbums } from '../api/client'
 import { AlbumModeBadge } from './AlbumModeBadge'
+import { albumPath, sortByPath } from '../lib/albumTree'
 
 interface AddToAlbumModalProps {
   photoIds: number[]
@@ -42,7 +43,7 @@ export function AddToAlbumModal({ photoIds, onClose }: AddToAlbumModalProps) {
 
         {albums && albums.length > 0 && (
           <div className="mb-4 max-h-48 space-y-0.5 overflow-auto">
-            {albums.map((album) => (
+            {sortByPath(albums).map((album) => (
               <button
                 key={album.id}
                 type="button"
@@ -50,7 +51,7 @@ export function AddToAlbumModal({ photoIds, onClose }: AddToAlbumModalProps) {
                 onClick={() => addMutation.mutate(album.id)}
                 className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm hover:bg-gray-100 disabled:opacity-50 dark:hover:bg-gray-800"
               >
-                <span>{album.name}</span>
+                <span className="truncate">{albumPath(album)}</span>
                 <AlbumModeBadge mode={album.mode} />
               </button>
             ))}

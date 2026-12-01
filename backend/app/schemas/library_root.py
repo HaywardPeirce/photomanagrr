@@ -9,6 +9,10 @@ class LibraryRootOut(BaseModel):
     id: int
     root_key: str
     label: str
+    # The LIBRARY_ROOT_<KEY>_LABEL name, which `label` goes back to when the
+    # custom name is cleared.
+    configured_label: str
+    custom_label: str | None
     container_path: str
     enabled: bool
     last_scan_at: datetime | None

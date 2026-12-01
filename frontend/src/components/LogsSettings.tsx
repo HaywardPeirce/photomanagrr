@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Navigate, NavLink, useParams, useSearchParams } from 'react-router-dom'
+import { NavLink, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { listActivity, type ActivityFilters } from '../api/client'
-import { ActivityList } from '../components/ActivityList'
+import { ActivityList } from './ActivityList'
 import { useActivityRegistry } from '../lib/useActivityRegistry'
-import { AppLogsView } from '../components/AppLogsView'
+import { AppLogsView } from './AppLogsView'
 
 const POLL_MS = 5000
 const PAGE_SIZE = 100
@@ -13,18 +13,15 @@ const PAGE_SIZE = 100
 const selectClass =
   'min-w-0 rounded-lg border border-gray-300 px-3 py-2 text-sm dark:border-gray-700 dark:bg-gray-900'
 
-/** /logs is the activity log; /logs/app is the raw recent server log. */
-export function LogsPage() {
-  const { view } = useParams()
-  if (view !== undefined && view !== 'app') return <Navigate to="/logs" replace />
-
+/** Settings > Logs: /settings/logs is the activity log; /settings/logs/app
+ *  is the raw recent server log. */
+export function LogsSettings({ view }: { view: 'activity' | 'app' }) {
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex shrink-0 items-center gap-1 border-b border-gray-200 px-4 py-3 dark:border-gray-800">
-        <h1 className="mr-3 text-lg font-semibold text-gray-900 dark:text-gray-100">Logs</h1>
+    <div className="max-w-4xl">
+      <div className="mb-4 flex items-center gap-1">
         {[
-          { to: '/logs', label: 'Activity', end: true },
-          { to: '/logs/app', label: 'App logs', end: false },
+          { to: '/settings/logs', label: 'Activity', end: true },
+          { to: '/settings/logs/app', label: 'App logs', end: false },
         ].map((tab) => (
           <NavLink
             key={tab.to}
@@ -42,9 +39,7 @@ export function LogsPage() {
           </NavLink>
         ))}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4 md:p-5">
-        {view === 'app' ? <AppLogsView /> : <ActivityView />}
-      </div>
+      {view === 'app' ? <AppLogsView /> : <ActivityView />}
     </div>
   )
 }
@@ -123,7 +118,7 @@ function ActivityView() {
   ].filter(Boolean) as { key: string; label: string }[]
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div>
       <div className="mb-3 grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
         <input
           type="search"

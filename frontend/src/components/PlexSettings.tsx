@@ -50,7 +50,12 @@ export function PlexSettings() {
     onSuccess: (result) => setTestResult(result),
   })
 
-  const { data: sections, refetch: loadSections, isFetching: loadingSections } = useQuery({
+  const {
+    data: sections,
+    error: sectionsError,
+    refetch: loadSections,
+    isFetching: loadingSections,
+  } = useQuery({
     queryKey: ['plex-sections'],
     queryFn: listPlexSections,
     enabled: false,
@@ -127,8 +132,12 @@ export function PlexSettings() {
 
       <div className="border-t border-gray-200 pt-5 dark:border-gray-800">
         <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-gray-500">
-          Photo library section
+          Plex library
         </span>
+        <p className="mb-2 text-sm text-gray-500 dark:text-gray-400">
+          The Plex photo library that shows your albums. Refreshing Plex, by hand or after an
+          export, rescans this library.
+        </p>
         <div className="flex items-center gap-2">
           <select
             value={sectionId}
@@ -151,9 +160,14 @@ export function PlexSettings() {
             onClick={() => loadSections()}
             className="rounded-lg border border-gray-300 px-3.5 py-2 text-sm font-medium hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800"
           >
-            {loadingSections ? 'Loading…' : 'Load sections'}
+            {loadingSections ? 'Loading…' : 'Load libraries'}
           </button>
         </div>
+        {sectionsError && !loadingSections && (
+          <p className="mt-1.5 text-sm text-red-600 dark:text-red-400">
+            Couldn't load libraries: {sectionsError.message}
+          </p>
+        )}
       </div>
 
       <div className="border-t border-gray-200 pt-5 dark:border-gray-800">

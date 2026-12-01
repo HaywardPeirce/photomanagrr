@@ -74,7 +74,7 @@ export function NeedsAttention() {
                 {item.library_root} · failed at {item.stage ?? 'unknown stage'}
                 {item.updated_at && ` · ${parseServerDate(item.updated_at).toLocaleString()}`} ·{' '}
                 <Link
-                  to={`/logs?entityType=photo&entityId=${item.photo_id}`}
+                  to={`/settings/logs?entityType=photo&entityId=${item.photo_id}`}
                   className="text-blue-600 hover:underline dark:text-blue-400"
                 >
                   activity

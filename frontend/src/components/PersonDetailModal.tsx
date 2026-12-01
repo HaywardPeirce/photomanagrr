@@ -2,9 +2,17 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, X } from 'lucide-react'
-import { getPerson, listPhotos, renamePerson, updatePersonNotes } from '../api/client'
+import {
+  getPerson,
+  listPhotos,
+  renamePerson,
+  setProfilePhoto,
+  updatePersonNotes,
+} from '../api/client'
 import { EntityActivity } from './ActivityList'
 import { PhotoGrid } from './PhotoGrid'
+import { PersonAvatar } from './PersonAvatar'
+import { ProfilePictureModal } from './ProfilePictureModal'
 
 interface PersonDetailModalProps {
   personId: number
@@ -16,6 +24,7 @@ export function PersonDetailModal({ personId, onClose }: PersonDetailModalProps)
   const queryClient = useQueryClient()
   const [nameDraft, setNameDraft] = useState('')
   const [notesDraft, setNotesDraft] = useState('')
+  const [pickingPicture, setPickingPicture] = useState(false)
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
@@ -55,6 +64,13 @@ export function PersonDetailModal({ personId, onClose }: PersonDetailModalProps)
     mutationFn: (notes: string) => updatePersonNotes(personId, notes),
     onSuccess: invalidate,
   })
+  const pictureMutation = useMutation({
+    mutationFn: (photoId: number | null) => setProfilePhoto(personId, photoId),
+    onSuccess: () => {
+      invalidate()
+      setPickingPicture(false)
+    },
+  })
 
   const photos = photosData?.items ?? []
   const totalPhotoCount = person?.photo_count ?? 0
@@ -86,22 +102,44 @@ export function PersonDetailModal({ personId, onClose }: PersonDetailModalProps)
           {isLoading && <p className="text-sm text-gray-400">Loading…</p>}
           {person && (
             <div className="space-y-6 text-sm">
-              <label className="block">
-                <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-gray-500">
-                  Name
-                </span>
-                <input
-                  type="text"
-                  value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  onBlur={() =>
-                    nameDraft.trim() &&
-                    nameDraft !== person.name &&
-                    renameMutation.mutate(nameDraft.trim())
-                  }
-                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-lg font-semibold dark:border-gray-700 dark:bg-gray-800"
-                />
-              </label>
+              <div className="flex items-center gap-4">
+                <div className="flex shrink-0 flex-col items-center gap-1.5">
+                  <PersonAvatar url={person.profile_picture_url} size="lg" />
+                  {person.faces.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPickingPicture(true)}
+                      className="text-xs font-medium text-blue-600 hover:underline dark:text-blue-400"
+                    >
+                      Change
+                    </button>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <label className="block">
+                    <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-gray-500">
+                      Name
+                    </span>
+                    <input
+                      type="text"
+                      value={nameDraft}
+                      onChange={(e) => setNameDraft(e.target.value)}
+                      onBlur={() =>
+                        nameDraft.trim() &&
+                        nameDraft !== person.name &&
+                        renameMutation.mutate(nameDraft.trim())
+                      }
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-lg font-semibold dark:border-gray-700 dark:bg-gray-800"
+                    />
+                  </label>
+                  {person.faces.length === 0 && (
+                    <p className="mt-1.5 text-xs text-gray-400">
+                      Draw a box around their face on a photo's Faces tab to give them a profile
+                      picture.
+                    </p>
+                  )}
+                </div>
+              </div>
 
               <label className="block">
                 <span className="mb-1.5 block text-xs font-medium uppercase tracking-wide text-gray-500">
@@ -175,6 +213,15 @@ export function PersonDetailModal({ personId, onClose }: PersonDetailModalProps)
 
               <EntityActivity entityType="person" entityId={personId} />
             </div>
+          )}
+          {person && pickingPicture && (
+            <ProfilePictureModal
+              person={person}
+              pending={pictureMutation.isPending}
+              error={pictureMutation.error?.message}
+              onPick={(photoId) => pictureMutation.mutate(photoId)}
+              onClose={() => setPickingPicture(false)}
+            />
           )}
         </div>
       </div>

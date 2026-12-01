@@ -40,7 +40,12 @@ export interface PhotoListResponse {
 export interface LibraryRoot {
   id: number
   root_key: string
+  /** The name shown everywhere: custom_label, or else configured_label. */
   label: string
+  /** The name from .env (LIBRARY_ROOT_<KEY>_LABEL). */
+  configured_label: string
+  /** A name given in Settings; null when the .env name is used. */
+  custom_label: string | null
   container_path: string
   enabled: boolean
   last_scan_at: string | null
@@ -77,6 +82,8 @@ export interface Person {
   id: number
   name: string
   notes: string | null
+  /** Their face box cut out of a photo; null when no face box is drawn yet. */
+  profile_picture_url?: string | null
   // Present (possibly null) only on Person entries nested in Photo.people --
   // absent on bare Person fetches from listPeople()/getPerson().
   region_x?: number | null
@@ -91,9 +98,18 @@ export interface PersonAlbum {
   mode: AlbumMode
 }
 
+export interface PersonFace {
+  photo_id: number
+  image_url: string
+}
+
 export interface PersonDetail extends Person {
   photo_count: number
   albums: PersonAlbum[]
+  /** The photo picked for the profile picture; null = first face box drawn. */
+  profile_photo_id: number | null
+  /** Every face box drawn for them, first drawn first. */
+  faces: PersonFace[]
 }
 
 export interface Derivative {
@@ -105,8 +121,16 @@ export interface Derivative {
   width: number | null
   height: number | null
   quality: number | null
+  /** The edit applied to the parent version, as JSON; null if not an edit. */
+  ops_json: string | null
   is_current_viewable: boolean
   created_at: string
+}
+
+/** Every file made for the photo: versions, thumbnail and previews. */
+export async function listPhotoDerivatives(photoId: number): Promise<Derivative[]> {
+  const res = await fetch(`${API_BASE}/photos/${photoId}/derivatives`)
+  return unwrap<Derivative[]>(res)
 }
 
 export function derivativeFileUrl(derivativeId: number): string {
@@ -129,6 +153,8 @@ export interface PhotoListParams {
   from?: string
   to?: string
   person?: number[]
+  /** Only photos with all of `person`, not any of them. */
+  together?: boolean
   tag?: string
   location?: string
   sort?: string
@@ -262,6 +288,16 @@ export async function listLibraryRoots(): Promise<LibraryRoot[]> {
   return unwrap<LibraryRoot[]>(res)
 }
 
+/** null goes back to the name from .env. */
+export async function renameLibraryRoot(id: number, label: string | null): Promise<LibraryRoot> {
+  const res = await fetch(`${API_BASE}/settings/library-roots/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label }),
+  })
+  return unwrap<LibraryRoot>(res)
+}
+
 export async function scanLibraryRoot(id: number): Promise<Job> {
   const res = await fetch(`${API_BASE}/settings/library-roots/${id}/scan`, { method: 'POST' })
   return unwrap<Job>(res)
@@ -348,16 +384,34 @@ export async function listPeople(): Promise<Person[]> {
 
 export type AlbumMode = 'tool_only' | 'plex_visible'
 
+export interface AlbumFolderSource {
+  library_root_id: number
+  library_root_label: string
+  folder_path: string
+  /** Flattened: folders found below it later join this album too. */
+  include_subfolders: boolean
+}
+
 export interface Album {
   id: number
   name: string
+  parent_id: number | null
   mode: AlbumMode
   export_slug: string | null
   cover_photo_id: number | null
   created_at: string
   updated_at: string
   photo_count: number
+  /** Distinct photos in this album and every album inside it. */
+  total_photo_count: number
+  child_count: number
   cover_thumbnail_derivative_id: number | null
+  /** Top level first, ending with the parent. */
+  ancestors: { id: number; name: string }[]
+  /** Folders its photos come from; empty for a hand-made album. */
+  folder_sources: AlbumFolderSource[]
+  /** Photos removed by hand that its folders still contain. */
+  excluded_count: number
 }
 
 export async function listAlbums(): Promise<Album[]> {
@@ -375,13 +429,119 @@ export async function getAlbum(id: number): Promise<Album> {
   return unwrap<Album>(res)
 }
 
-export async function createAlbum(name: string, mode: AlbumMode = 'tool_only'): Promise<Album> {
+export async function createAlbum(
+  name: string,
+  mode: AlbumMode = 'tool_only',
+  parentId: number | null = null,
+): Promise<Album> {
   const res = await fetch(`${API_BASE}/albums`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, mode }),
+    body: JSON.stringify({ name, mode, parent_id: parentId }),
   })
   return unwrap<Album>(res)
+}
+
+async function postAlbumAction(id: number, action: string, body?: unknown): Promise<Album> {
+  const res = await fetch(`${API_BASE}/albums/${id}/${action}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  return unwrap<Album>(res)
+}
+
+/** parentId null moves it to the top level. */
+export function moveAlbum(id: number, parentId: number | null): Promise<Album> {
+  return postAlbumAction(id, 'move', { parent_id: parentId })
+}
+
+/** Merges album `id` into `targetId`; `id` is deleted. Returns the target,
+ * renamed to `name` when given. */
+export function combineAlbum(id: number, targetId: number, name?: string): Promise<Album> {
+  return postAlbumAction(id, 'combine', { target_id: targetId, name })
+}
+
+export function flattenAlbum(id: number): Promise<Album> {
+  return postAlbumAction(id, 'flatten')
+}
+
+export function restoreRemovedPhotos(id: number): Promise<Album> {
+  return postAlbumAction(id, 'restore-removed')
+}
+
+export interface FolderAlbumRule {
+  id: number
+  library_root_id: number
+  library_root_label: string
+  folder_path: string
+  plex_visible: boolean
+  last_synced_at: string | null
+  created_at: string
+  album_count: number
+  /** Folders whose album was deleted, so they're left out. */
+  left_out_count: number
+}
+
+export async function listFolderAlbumRules(): Promise<FolderAlbumRule[]> {
+  const res = await fetch(`${API_BASE}/folder-album-rules`)
+  return unwrap<FolderAlbumRule[]>(res)
+}
+
+export async function createFolderAlbumRule(
+  libraryRootId: number,
+  folderPath: string,
+  plexVisible: boolean,
+): Promise<FolderAlbumRule> {
+  const res = await fetch(`${API_BASE}/folder-album-rules`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      library_root_id: libraryRootId,
+      folder_path: folderPath,
+      plex_visible: plexVisible,
+    }),
+  })
+  return unwrap<FolderAlbumRule>(res)
+}
+
+export async function updateFolderAlbumRule(
+  id: number,
+  update: { plex_visible?: boolean; folder_path?: string },
+): Promise<FolderAlbumRule> {
+  const res = await fetch(`${API_BASE}/folder-album-rules/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(update),
+  })
+  return unwrap<FolderAlbumRule>(res)
+}
+
+export async function deleteFolderAlbumRule(id: number): Promise<void> {
+  const res = await fetch(`${API_BASE}/folder-album-rules/${id}`, { method: 'DELETE' })
+  await unwrap<{ ok: boolean }>(res)
+}
+
+export async function syncFolderAlbumRule(id: number): Promise<Job> {
+  const res = await fetch(`${API_BASE}/folder-album-rules/${id}/sync`, { method: 'POST' })
+  return unwrap<Job>(res)
+}
+
+export async function restoreLeftOutFolders(id: number): Promise<Job> {
+  const res = await fetch(`${API_BASE}/folder-album-rules/${id}/restore-left-out`, {
+    method: 'POST',
+  })
+  return unwrap<Job>(res)
+}
+
+export async function listLibraryFolders(
+  rootId: number,
+  path: string,
+): Promise<{ path: string; folders: string[] }> {
+  const res = await fetch(
+    `${API_BASE}/library-roots/${rootId}/folders?path=${encodeURIComponent(path)}`,
+  )
+  return unwrap<{ path: string; folders: string[] }>(res)
 }
 
 export async function renameAlbum(id: number, name: string): Promise<Album> {
@@ -413,6 +573,8 @@ export interface AlbumPhotoListParams {
   from?: string
   to?: string
   person?: number[]
+  /** Only photos with all of `person`, not any of them. */
+  together?: boolean
   tag?: string
   location?: string
   sort?: string
@@ -584,6 +746,27 @@ export async function listRecentLogs(
   return unwrap<LogEntry[]>(res)
 }
 
+export interface PeopleGraphPerson extends Person {
+  photo_count: number
+}
+
+export interface PeopleGraphLink {
+  source: number
+  target: number
+  /** Photos both people are tagged in. */
+  photo_count: number
+}
+
+export interface PeopleGraph {
+  people: PeopleGraphPerson[]
+  links: PeopleGraphLink[]
+}
+
+export async function getPeopleGraph(): Promise<PeopleGraph> {
+  const res = await fetch(`${API_BASE}/people/graph`)
+  return unwrap<PeopleGraph>(res)
+}
+
 export async function getPerson(personId: number): Promise<PersonDetail> {
   const res = await fetch(`${API_BASE}/people/${personId}`)
   return unwrap<PersonDetail>(res)
@@ -594,6 +777,16 @@ export async function renamePerson(personId: number, name: string): Promise<Pers
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name }),
+  })
+  return unwrap<Person>(res)
+}
+
+/** null goes back to the first face box drawn for them. */
+export async function setProfilePhoto(personId: number, photoId: number | null): Promise<Person> {
+  const res = await fetch(`${API_BASE}/people/${personId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ profile_photo_id: photoId }),
   })
   return unwrap<Person>(res)
 }

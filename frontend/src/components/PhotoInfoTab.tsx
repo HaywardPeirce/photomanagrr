@@ -79,7 +79,12 @@ export function PhotoInfoTab({ photo }: PhotoInfoTabProps) {
   })
   const removePersonMutation = useMutation({
     mutationFn: (personId: number) => removePersonFromPhoto(photoId, personId),
-    onSuccess: invalidate,
+    onSuccess: () => {
+      invalidate()
+      // Untagging drops their face box, which may be their profile picture.
+      queryClient.invalidateQueries({ queryKey: ['people'] })
+      queryClient.invalidateQueries({ queryKey: ['person'] })
+    },
   })
   const createPersonMutation = useMutation({
     mutationFn: (name: string) => createPerson(name),

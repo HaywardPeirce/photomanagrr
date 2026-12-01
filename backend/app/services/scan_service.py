@@ -61,6 +61,7 @@ def summarize_scan(counts: Counter) -> str:
         for key, label in (
             ("new", "new"),
             ("updated", "updated"),
+            ("moved", "moved"),
             ("unchanged", "unchanged"),
             ("failed", "unreadable"),
             ("missing", "missing"),
@@ -125,9 +126,20 @@ def scan_library_root(
         )
 
     log(f"Scanning {root.container_path} ...")
-    all_paths = list(_iter_image_files(root.container_path))
+    # Listing a large or network-mounted root takes a while, and the total
+    # isn't known until it's done, so report how many have been found so far.
+    all_paths: list[str] = []
+    last_progress_at = time.monotonic()
+    for path in _iter_image_files(root.container_path):
+        all_paths.append(path)
+        if ctx is not None and time.monotonic() - last_progress_at >= _PROGRESS_INTERVAL_SECONDS:
+            ctx.set_progress(0, 0, f"Looking for photos… {len(all_paths):,} found")
+            last_progress_at = time.monotonic()
     total = len(all_paths)
     log(f"Found {total} candidate image file(s).")
+    if ctx is not None:
+        # The total right away, rather than after the first progress interval.
+        ctx.set_progress(0, total)
 
     photo_ids_to_convert: list[int] = []
     counts: Counter = Counter()
@@ -138,6 +150,18 @@ def scan_library_root(
         for photo in db.query(Photo).filter(Photo.library_root_id == root.id)
     }
     seen_relative_paths: set[str] = set()
+    current_paths = {os.path.relpath(p, root.container_path) for p in all_paths}
+    # Tracked files that are gone from disk this scan. A new file with the
+    # same content is the same photo moved or renamed, not a new photo.
+    vanished_by_hash: dict[str, list[Photo]] = {}
+    for relative_path, photo in existing_by_path.items():
+        if relative_path not in current_paths and not os.path.exists(
+            os.path.join(root.container_path, relative_path)
+        ):
+            vanished_by_hash.setdefault(photo.file_hash, []).append(photo)
+    # New files whose content matches a vanished or missing photo, resolved
+    # once every file has been hashed: hash -> [(relative_path, abs_path, stat)].
+    possible_moves: dict[str, list[tuple[str, str, os.stat_result]]] = {}
 
     for index, abs_path in enumerate(all_paths, start=1):
         relative_path = os.path.relpath(abs_path, root.container_path)
@@ -180,58 +204,14 @@ def scan_library_root(
             photo.last_seen_at = utcnow()
             counts["unchanged"] += 1
             logger.debug("scan skipped unchanged file", path=relative_path, photoId=photo.id)
+        elif photo is None and _move_candidates(db, vanished_by_hash, file_hash):
+            possible_moves.setdefault(file_hash, []).append((relative_path, abs_path, stat))
         else:
-            is_new = photo is None
-            exif = exif_service.read_exif(abs_path)
-            capture_date = exif_service.parse_capture_date(exif)
-            width, height = exif_service.parse_dimensions(exif)
-            bit_depth = exif_service.parse_bit_depth(exif)
-            image_format = os.path.splitext(abs_path)[1].lstrip(".").upper()
-            exif_json = json.dumps(exif)
-
-            if photo is None:
-                photo = Photo(
-                    library_root_id=root.id,
-                    relative_path=relative_path,
-                    file_hash=file_hash,
-                    size_bytes=stat.st_size,
-                    source_mtime=stat.st_mtime,
-                    format=image_format,
-                    width=width,
-                    height=height,
-                    bit_depth=bit_depth,
-                    capture_date=capture_date
-                    or datetime.fromtimestamp(stat.st_mtime, tz=UTC).replace(tzinfo=None),
-                    capture_date_source="exif" if capture_date else "file_mtime",
-                    exif_json=exif_json,
-                )
-                db.add(photo)
-                db.flush()  # assign photo.id so it can be added to photo_ids_to_convert below
-                existing_by_path[relative_path] = photo
-                counts["new"] += 1
-            else:
-                photo.file_hash = file_hash
-                photo.size_bytes = stat.st_size
-                photo.source_mtime = stat.st_mtime
-                photo.format = image_format
-                photo.width = width
-                photo.height = height
-                photo.bit_depth = bit_depth
-                photo.exif_json = exif_json
-                # Only refresh capture_date from EXIF if the user hasn't manually
-                # overridden it -- a manual edit must survive re-scans.
-                if photo.capture_date_source != "manual" and capture_date is not None:
-                    photo.capture_date = capture_date
-                photo.is_missing = False
-                photo.last_seen_at = utcnow()
-                counts["updated"] += 1
-
-            # The scan handler queues these for conversion straight after.
-            set_processing_state(photo, "pending", "convert")
-            photo_ids_to_convert.append(photo.id)
-            _record_new_or_changed(
-                db, ingest, root, photo, abs_path, is_new, capture_date, exif, trigger
+            photo = _import_file(
+                db, ingest, root, photo, relative_path, abs_path, file_hash, stat, trigger, counts
             )
+            existing_by_path[relative_path] = photo
+            photo_ids_to_convert.append(photo.id)
 
         if index % _COMMIT_EVERY == 0:
             db.commit()
@@ -239,6 +219,36 @@ def scan_library_root(
                 ctx.set_progress(index, total, relative_path)
                 last_progress_at = time.monotonic()
 
+    db.commit()
+
+    for file_hash, new_files in possible_moves.items():
+        candidates = _move_candidates(db, vanished_by_hash, file_hash)
+        if len(candidates) == 1 and len(new_files) == 1:
+            moved = candidates[0]
+            relative_path, abs_path, stat = new_files[0]
+            _record_move(db, ingest, root, moved, relative_path, stat, existing_by_path)
+            counts["moved"] += 1
+            continue
+        # More than one old or new file with this content: guessing which
+        # moved where could attach tags and edits to the wrong photo.
+        for relative_path, abs_path, stat in new_files:
+            photo = _import_file(
+                db, ingest, root, None, relative_path, abs_path, file_hash, stat, trigger, counts
+            )
+            existing_by_path[relative_path] = photo
+            photo_ids_to_convert.append(photo.id)
+            ingest(
+                "match",
+                "skipped",
+                f"Not treated as a move: {len(candidates)} missing photo(s) and"
+                f" {len(new_files)} new file(s) share this content, so it's ambiguous",
+                photo=photo,
+                data={
+                    "rule": "sha256",
+                    "candidates": [c.id for c in candidates],
+                    "newPaths": [path for path, _, _ in new_files],
+                },
+            )
     db.commit()
 
     for relative_path, photo in existing_by_path.items():
@@ -273,9 +283,7 @@ def scan_library_root(
     if counts["ignored"]:
         log(f"{counts['ignored']} previously imported file(s) are now ignored.")
 
-    root.photo_count = (
-        db.query(Photo).filter(Photo.library_root_id == root.id, ~Photo.is_missing).count()
-    )
+    root.photo_count = _count_photos(db, root.id)
     root.last_scan_at = utcnow()
     db.commit()
 
@@ -290,7 +298,9 @@ def scan_library_root(
         if counts["failed"]:
             ctx.mark_partial()
 
-    did_something = any(counts[k] for k in ("new", "updated", "missing", "ignored", "failed"))
+    did_something = any(
+        counts[k] for k in ("new", "updated", "moved", "missing", "ignored", "failed")
+    )
     if trigger == "manual" or did_something:
         ingest(
             "summary",
@@ -305,6 +315,130 @@ def scan_library_root(
         )
 
     return photo_ids_to_convert
+
+
+def _count_photos(db: DBSession, root_id: int) -> int:
+    return db.query(Photo).filter(Photo.library_root_id == root_id, ~Photo.is_missing).count()
+
+
+def _move_candidates(
+    db: DBSession, vanished_by_hash: dict[str, list[Photo]], file_hash: str
+) -> list[Photo]:
+    """Photos a new file with this content could have moved from: tracked
+    files gone from this root this scan, plus photos already flagged missing
+    in any root (a move between library roots, or one older than the last
+    scan)."""
+    candidates = {photo.id: photo for photo in vanished_by_hash.get(file_hash, [])}
+    for photo in db.query(Photo).filter(Photo.file_hash == file_hash, Photo.is_missing):
+        candidates.setdefault(photo.id, photo)
+    return list(candidates.values())
+
+
+def _record_move(
+    db: DBSession,
+    ingest,
+    root: LibraryRoot,
+    photo: Photo,
+    relative_path: str,
+    stat: os.stat_result,
+    existing_by_path: dict[str, Photo],
+) -> None:
+    """Points an existing photo at its new path, so its tags, people, edits,
+    copies and albums come along. Same content, so nothing is re-converted."""
+    old_path = photo.relative_path
+    old_root_id = photo.library_root_id
+    if old_root_id == root.id:
+        existing_by_path.pop(old_path, None)
+    photo.previous_relative_path = old_path if old_root_id == root.id else None
+    photo.library_root_id = root.id
+    photo.relative_path = relative_path
+    photo.size_bytes = stat.st_size
+    photo.source_mtime = stat.st_mtime
+    photo.is_missing = False
+    photo.last_seen_at = utcnow()
+    existing_by_path[relative_path] = photo
+    if old_root_id != root.id:
+        old_root = db.get(LibraryRoot, old_root_id)
+        if old_root is not None:
+            db.flush()
+            old_root.photo_count = _count_photos(db, old_root_id)
+    ingest(
+        "match",
+        "ok",
+        f"Moved from {old_path} to {relative_path} (same content, sha256 match);"
+        " kept its details, edits and albums",
+        photo=photo,
+        data={
+            "rule": "sha256",
+            "movedFrom": old_path,
+            "movedTo": relative_path,
+            "fromLibraryRootId": old_root_id,
+        },
+    )
+
+
+def _import_file(
+    db: DBSession,
+    ingest,
+    root: LibraryRoot,
+    photo: Photo | None,
+    relative_path: str,
+    abs_path: str,
+    file_hash: str,
+    stat: os.stat_result,
+    trigger: str,
+    counts: Counter,
+) -> Photo:
+    """Adds a new file, or re-reads one whose content changed, and marks it
+    pending conversion."""
+    is_new = photo is None
+    exif = exif_service.read_exif(abs_path)
+    capture_date = exif_service.parse_capture_date(exif)
+    width, height = exif_service.parse_dimensions(exif)
+    bit_depth = exif_service.parse_bit_depth(exif)
+    image_format = os.path.splitext(abs_path)[1].lstrip(".").upper()
+    exif_json = json.dumps(exif)
+
+    if photo is None:
+        photo = Photo(
+            library_root_id=root.id,
+            relative_path=relative_path,
+            file_hash=file_hash,
+            size_bytes=stat.st_size,
+            source_mtime=stat.st_mtime,
+            format=image_format,
+            width=width,
+            height=height,
+            bit_depth=bit_depth,
+            capture_date=capture_date
+            or datetime.fromtimestamp(stat.st_mtime, tz=UTC).replace(tzinfo=None),
+            capture_date_source="exif" if capture_date else "file_mtime",
+            exif_json=exif_json,
+        )
+        db.add(photo)
+        db.flush()  # assign photo.id so the caller can queue it for conversion
+        counts["new"] += 1
+    else:
+        photo.file_hash = file_hash
+        photo.size_bytes = stat.st_size
+        photo.source_mtime = stat.st_mtime
+        photo.format = image_format
+        photo.width = width
+        photo.height = height
+        photo.bit_depth = bit_depth
+        photo.exif_json = exif_json
+        # Only refresh capture_date from EXIF if the user hasn't manually
+        # overridden it -- a manual edit must survive re-scans.
+        if photo.capture_date_source != "manual" and capture_date is not None:
+            photo.capture_date = capture_date
+        photo.is_missing = False
+        photo.last_seen_at = utcnow()
+        counts["updated"] += 1
+
+    # The scan handler queues these for conversion straight after.
+    set_processing_state(photo, "pending", "convert")
+    _record_new_or_changed(db, ingest, root, photo, abs_path, is_new, capture_date, exif, trigger)
+    return photo
 
 
 def _record_new_or_changed(

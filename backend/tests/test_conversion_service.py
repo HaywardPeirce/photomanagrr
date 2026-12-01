@@ -74,19 +74,28 @@ def test_reconvert_clears_prior_current_viewable(tmp_path):
         db.close()
 
 
-def test_convert_reuses_existing_thumbnail(tmp_path):
+def _thumbnails(db, photo_id):
+    return (
+        db.query(Derivative)
+        .filter(Derivative.photo_id == photo_id, Derivative.kind == "thumbnail")
+        .all()
+    )
+
+
+def test_reconvert_replaces_the_one_thumbnail(tmp_path):
+    """A conversion becomes the current version, so the thumbnail follows it
+    (e.g. a re-convert of an edited photo drops the edit's thumbnail)."""
     photo_id = _make_photo(tmp_path)
     db = SessionLocal()
     try:
         photo = db.get(Photo, photo_id)
         conversion_service.convert_to_viewable(db, photo, "JPEG", 85)
+        (first,) = _thumbnails(db, photo_id)
+        first_id = first.id
         conversion_service.convert_to_viewable(db, photo, "JPEG", 50)
 
-        thumbnails = (
-            db.query(Derivative)
-            .filter(Derivative.photo_id == photo_id, Derivative.kind == "thumbnail")
-            .all()
-        )
+        thumbnails = _thumbnails(db, photo_id)
         assert len(thumbnails) == 1
+        assert thumbnails[0].id != first_id
     finally:
         db.close()

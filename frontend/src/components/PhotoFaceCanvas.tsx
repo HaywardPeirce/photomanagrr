@@ -4,6 +4,9 @@ import { clientRectToNormalized, normalizedToPercentStyle, type NormalizedRegion
 
 interface PhotoFaceCanvasProps {
   photo: Photo
+  /** Show this version instead of the current one. Face boxes are hidden
+   *  then: they were drawn on the current version. */
+  versionId?: number | null
   drawingEnabled: boolean
   onRegionDrawn: (region: NormalizedRegion) => void
 }
@@ -17,10 +20,17 @@ interface DragPoint {
  * a labeled-box overlay for each tagged person who has a region, and (when
  * drawingEnabled) a click-drag-to-draw interaction for placing a new one.
  * The wrapping div is `relative` with no explicit size, so it hugs the
- * <img>'s own rendered box exactly (max-h-full/max-w-full/object-contain
- * size the <img> element itself to the content, no letterboxing gap) --
- * that's what makes percent-based overlay positioning line up. */
-export function PhotoFaceCanvas({ photo, drawingEnabled, onRegionDrawn }: PhotoFaceCanvasProps) {
+ * <img>'s own rendered box exactly (the max sizes, in container units of
+ * the photo pane, size the <img> element itself to the content, no
+ * letterboxing gap) -- that's what makes percent-based overlay positioning
+ * line up. Percent max sizes wouldn't work: the wrapper's height is auto. */
+export function PhotoFaceCanvas({
+  photo,
+  versionId,
+  drawingEnabled: drawingAllowed,
+  onRegionDrawn,
+}: PhotoFaceCanvasProps) {
+  const drawingEnabled = drawingAllowed && !versionId
   const imgRef = useRef<HTMLImageElement>(null)
   const [dragStart, setDragStart] = useState<DragPoint | null>(null)
   const [dragCurrent, setDragCurrent] = useState<DragPoint | null>(null)
@@ -64,7 +74,7 @@ export function PhotoFaceCanvas({ photo, drawingEnabled, onRegionDrawn }: PhotoF
         )
       : null
 
-  const taggedWithRegion = (photo.people ?? []).filter((p) => p.region_x != null)
+  const taggedWithRegion = versionId ? [] : (photo.people ?? []).filter((p) => p.region_x != null)
 
   return (
     <div
@@ -76,9 +86,9 @@ export function PhotoFaceCanvas({ photo, drawingEnabled, onRegionDrawn }: PhotoF
     >
       <img
         ref={imgRef}
-        src={derivativeFileUrl(photo.current_derivative_id)}
+        src={derivativeFileUrl(versionId ?? photo.current_derivative_id)}
         alt={photo.relative_path}
-        className="max-h-full max-w-full object-contain"
+        className="max-h-[100cqh] max-w-[100cqw] object-contain"
         draggable={false}
       />
       {taggedWithRegion.map((person) => (

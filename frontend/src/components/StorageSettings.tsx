@@ -1,10 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  getStorageSummary,
-  purgeUnusedDerivatives,
-  regenerateThumbnails,
-  writeMetadataToCopies,
-} from '../api/client'
+import { getStorageSummary, purgeUnusedDerivatives } from '../api/client'
 import { useJobTrigger } from '../lib/useJobs'
 import { JobButton, JobStatusLine } from './JobButton'
 
@@ -35,18 +30,6 @@ export function StorageSettings() {
     scope: { type: 'purge_derivatives' },
     start: purgeUnusedDerivatives,
     onFinished: invalidate,
-  })
-  const writeMetadata = useJobTrigger({
-    scope: { type: 'metadata_sync', targetType: 'library' },
-    start: writeMetadataToCopies,
-  })
-  const regen = useJobTrigger({
-    scope: { type: 'thumbnail_regen' },
-    start: regenerateThumbnails,
-    onFinished: () => {
-      invalidate()
-      queryClient.invalidateQueries({ queryKey: ['photos'] })
-    },
   })
 
   if (isLoading || !data) return <p className="text-sm text-gray-400">Loading…</p>
@@ -94,31 +77,6 @@ export function StorageSettings() {
       </div>
 
       <div className="space-y-4">
-        <div className="space-y-1">
-          <JobButton
-            trigger={writeMetadata}
-            idleLabel="Write details into converted copies"
-            activeLabel="Writing"
-            retryLabel="Retry writing details"
-            className={STORAGE_BUTTON_CLASS}
-          />
-          <p className="text-xs text-gray-400">
-            Copies the originals' metadata plus each photo's date, location, notes, tags and people
-            into its converted copies, which Plex reads. New copies get this automatically, and
-            copies are updated when you change a photo's details. Originals are never changed.
-          </p>
-          <JobStatusLine trigger={writeMetadata} />
-        </div>
-        <div className="space-y-1">
-          <JobButton
-            trigger={regen}
-            idleLabel="Regenerate thumbnails"
-            activeLabel="Regenerating"
-            retryLabel="Retry regenerating thumbnails"
-            className={STORAGE_BUTTON_CLASS}
-          />
-          <JobStatusLine trigger={regen} />
-        </div>
         <div className="space-y-1">
           <JobButton
             trigger={purge}

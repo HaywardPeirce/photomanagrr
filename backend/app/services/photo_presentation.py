@@ -35,7 +35,12 @@ def attach_people(db: DBSession, photos: list[Photo]) -> None:
     to each Photo instance, same "transient attribute for serialization"
     pattern as attach_derivative_ids -- Photo has no ORM relationship to
     Person since PhotoPerson (unlike photo_tags) carries extra columns and is
-    always queried directly, mirroring AlbumPhoto."""
+    always queried directly, mirroring AlbumPhoto.
+
+    Regions are given on each photo's current version (they're stored on
+    the upright original; see face_regions)."""
+    from app.services import face_regions
+
     photo_ids = [p.id for p in photos]
     if not photo_ids:
         return
@@ -46,17 +51,23 @@ def attach_people(db: DBSession, photos: list[Photo]) -> None:
         .order_by(Person.name)
         .all()
     )
+    steps = {
+        photo_id: face_regions.version_steps(db, face_regions.current_version(db, photo_id))
+        for photo_id in {pp.photo_id for pp, _ in rows}
+    }
     by_photo: dict[int, list[dict]] = {}
     for pp, person in rows:
+        region = face_regions.region_on(steps[pp.photo_id], pp)
+        x, y, w, h = region if region else (None, None, None, None)
         by_photo.setdefault(pp.photo_id, []).append(
             {
                 "id": person.id,
                 "name": person.name,
                 "notes": person.notes,
-                "region_x": pp.region_x,
-                "region_y": pp.region_y,
-                "region_w": pp.region_w,
-                "region_h": pp.region_h,
+                "region_x": x,
+                "region_y": y,
+                "region_w": w,
+                "region_h": h,
             }
         )
     for photo in photos:
@@ -72,13 +83,17 @@ def apply_photo_filters(
     from_: datetime | None = None,
     to: datetime | None = None,
     person: list[int] | None = None,
+    together: bool = False,
     tag: str | None = None,
     location: str | None = None,
 ) -> Query:
     """Shared filter logic for /photos and /albums/{id}/photos -- both list
     endpoints back the same PhotoBrowser + FilterDrawer UI, so their filter
     support needs to stay in lockstep or a filter silently no-ops depending
-    on whether you're viewing the library or an album."""
+    on whether you're viewing the library or an album.
+
+    `person` matches photos with any of those people, or with all of them
+    when `together` is set."""
     if q:
         like = f"%{q}%"
         query = query.filter(or_(Photo.relative_path.ilike(like), Photo.notes.ilike(like)))
@@ -88,7 +103,14 @@ def apply_photo_filters(
         query = query.filter(Photo.capture_date >= from_)
     if to is not None:
         query = query.filter(Photo.capture_date <= to)
-    if person:
+    if person and together:
+        for person_id in set(person):
+            query = query.filter(
+                Photo.id.in_(
+                    db.query(PhotoPerson.photo_id).filter(PhotoPerson.person_id == person_id)
+                )
+            )
+    elif person:
         query = query.filter(
             Photo.id.in_(db.query(PhotoPerson.photo_id).filter(PhotoPerson.person_id.in_(person)))
         )

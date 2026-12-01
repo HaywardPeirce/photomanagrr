@@ -2,6 +2,7 @@ import io
 import os
 import time
 
+import numpy as np
 import PIL
 from PIL import Image
 from sqlalchemy.orm import Session as DBSession
@@ -53,12 +54,41 @@ def _clear_current_viewable(db: DBSession, photo_id: int) -> None:
     ).update({"is_current_viewable": False})
 
 
+def current_source_path(db: DBSession, photo: Photo) -> str:
+    """The file that shows the photo as it currently looks: its current
+    version if it has one (which may be an edit, or a conversion made before
+    EXIF orientation was applied), otherwise the original."""
+    current = (
+        db.query(Derivative)
+        .filter(Derivative.photo_id == photo.id, Derivative.is_current_viewable)
+        .first()
+    )
+    if current is not None:
+        return derivative_storage.derivative_absolute_path(current.storage_path)
+    return absolute_source_path(db, photo)
+
+
+def ensure_current_preview(db: DBSession, photo: Photo) -> Derivative:
+    """The preview of the photo as it currently looks: of its current
+    version (so it matches that version exactly, e.g. one converted before
+    EXIF orientation was applied), or of the original when nothing's been
+    converted yet."""
+    current = (
+        db.query(Derivative)
+        .filter(Derivative.photo_id == photo.id, Derivative.is_current_viewable)
+        .first()
+    )
+    return ensure_preview(db, photo, of=current)
+
+
 def ensure_thumbnail(
     db: DBSession,
     photo: Photo,
     decoded: image_service.DecodedImage | None = None,
     job_id: int | None = None,
 ) -> Derivative:
+    """The photo's one thumbnail, made from `decoded` or else from the photo
+    as it currently looks (see current_source_path), so edits show in it."""
     existing = (
         db.query(Derivative)
         .filter(Derivative.photo_id == photo.id, Derivative.kind == "thumbnail")
@@ -68,8 +98,31 @@ def ensure_thumbnail(
         return existing
 
     if decoded is None:
-        decoded = image_service.decode_source(absolute_source_path(db, photo))
-    content, width, height = image_service.make_thumbnail(decoded.array)
+        decoded = image_service.decode_source(current_source_path(db, photo))
+    return _write_thumbnail(db, photo, decoded.array, job_id)
+
+
+def replace_thumbnail(
+    db: DBSession, photo: Photo, array: np.ndarray, job_id: int | None = None
+) -> Derivative:
+    """Swaps the photo's thumbnail for one made from `array` (e.g. a new
+    edit). The new row gets a new id, so cached copies of the old one in the
+    browser aren't reused."""
+    for old in db.query(Derivative).filter(
+        Derivative.photo_id == photo.id, Derivative.kind == "thumbnail"
+    ):
+        path = derivative_storage.derivative_absolute_path(old.storage_path)
+        if os.path.isfile(path):
+            os.remove(path)
+        db.delete(old)
+    db.flush()
+    return _write_thumbnail(db, photo, array, job_id)
+
+
+def _write_thumbnail(
+    db: DBSession, photo: Photo, array: np.ndarray, job_id: int | None
+) -> Derivative:
+    content, width, height = image_service.make_thumbnail(array)
     relative_path, _digest = derivative_storage.write_derivative(content, "jpg")
 
     thumbnail = Derivative(
@@ -93,6 +146,7 @@ def ensure_preview(
     photo: Photo,
     decoded: image_service.DecodedImage | None = None,
     max_dim: int = image_service.PREVIEW_MAX_DIM,
+    of: Derivative | None = None,
 ) -> Derivative:
     """A capped-resolution, 8-bit JPEG derivative for the editor's live
     canvas preview (Phase 7) -- generated once and cached like a thumbnail,
@@ -100,16 +154,32 @@ def ensure_preview(
     the full-res original or a full-res prior derivative). Normally created
     alongside the viewable conversion (see convert_to_viewable), reusing that
     decode; falls back to decoding from source when called on its own, e.g.
-    the editor opening on a photo that was converted before this existed."""
+    the editor opening on a photo that was converted before this existed.
+
+    With `of` (a version), it's a preview of that version instead, cached
+    per version through parent_derivative_id, so the editor shows the
+    version the next edit is applied to. `decoded` is then that version's
+    pixels, if the caller already has them."""
+    parent_id = of.id if of is not None else None
     existing = (
         db.query(Derivative)
-        .filter(Derivative.photo_id == photo.id, Derivative.kind == "preview")
+        .filter(
+            Derivative.photo_id == photo.id,
+            Derivative.kind == "preview",
+            Derivative.parent_derivative_id.is_(None)
+            if parent_id is None
+            else Derivative.parent_derivative_id == parent_id,
+        )
         .first()
     )
     if existing is not None:
         return existing
 
-    if decoded is None:
+    if decoded is None and of is not None:
+        decoded = image_service.decode_source(
+            derivative_storage.derivative_absolute_path(of.storage_path)
+        )
+    elif decoded is None:
         decoded = image_service.decode_source(absolute_source_path(db, photo))
     content, width, height = image_service.make_thumbnail(decoded.array, max_dim=max_dim)
     relative_path, _digest = derivative_storage.write_derivative(content, "jpg")
@@ -117,6 +187,7 @@ def ensure_preview(
     preview = Derivative(
         photo_id=photo.id,
         kind="preview",
+        parent_derivative_id=parent_id,
         format="JPEG",
         storage_path=relative_path,
         width=width,
@@ -287,6 +358,8 @@ def _convert_to_viewable(
     db.commit()
     db.refresh(derivative)
 
-    ensure_thumbnail(db, photo, decoded=decoded, job_id=job_id)
-    ensure_preview(db, photo, decoded=decoded)
+    # This is now the current version, so the thumbnail follows it -- a
+    # re-convert of an edited photo would otherwise keep the edit's thumbnail.
+    replace_thumbnail(db, photo, decoded.array, job_id)
+    ensure_preview(db, photo, decoded=decoded, of=derivative)
     return derivative, metadata_error

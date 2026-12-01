@@ -104,7 +104,7 @@ library every night" is on in Settings > Background tasks (set `TZ` in
 `.env` so that's your local 03:00). Each step of an import — found,
 metadata read, matched, converted, saved — is recorded in the activity log;
 see [NOTES.md](NOTES.md) for how they map to the standard pipeline stages.
-Photos that fail are listed under **Needs attention** on the Jobs page,
+Photos that fail are listed under **Needs attention** in Settings > Jobs,
 with a plain-language reason and a Retry button.
 
 ### Conversion (archival → viewable)
@@ -222,12 +222,12 @@ your backup, start the container again.
   Plex has no way to see the exported symlinks no matter how correct the
   album export is. Also check Plex's own library scan interval, or trigger
   one manually from Settings > Plex > "Refresh Plex now".
-- **Logs page**: *Activity* (`/logs`) is the readable history — imports,
+- **Settings > Logs**: *Activity* (`/settings/logs`) is the readable history — imports,
   edits, album and settings changes, failures — filterable by level,
   category, action, import stage/outcome and text, and linkable (e.g.
-  `/logs?runId=12` for one job's run). Photos, albums and people show their
-  own recent activity too. It's kept for 90 days by default (Settings >
-  Background tasks). *App logs* (`/logs/app`) shows the server's last 2,000
+  `/settings/logs?runId=12` for one job's run). Photos, albums and people show their
+  own recent activity too. It's kept for 90 days by default (set on the
+  Activity cleanup task in Settings > Background tasks). *App logs* (`/settings/logs/app`) shows the server's last 2,000
   raw log lines, also readable at `GET /api/system/logs?level=&module=`
   without shell access.
 - **Scheduled tasks**: Settings > Background tasks shows each task's

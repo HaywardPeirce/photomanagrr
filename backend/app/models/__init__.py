@@ -1,6 +1,12 @@
 from app.db.base import Base
 from app.models.activity import Activity
-from app.models.album import Album, AlbumPhoto
+from app.models.album import (
+    Album,
+    AlbumFolder,
+    AlbumPhoto,
+    AlbumPhotoExclusion,
+    FolderAlbumRule,
+)
 from app.models.app_settings import AppSettings
 from app.models.derivative import Derivative
 from app.models.job import Job
@@ -14,10 +20,13 @@ from app.models.tag import Tag, photo_tags
 __all__ = [
     "Activity",
     "Album",
+    "AlbumFolder",
     "AlbumPhoto",
+    "AlbumPhotoExclusion",
     "AppSettings",
     "Base",
     "Derivative",
+    "FolderAlbumRule",
     "Job",
     "LibraryRoot",
     "Person",

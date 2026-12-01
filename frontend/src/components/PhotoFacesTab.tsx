@@ -33,6 +33,9 @@ export function PhotoFacesTab({
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: ['photo', photoId] })
     queryClient.invalidateQueries({ queryKey: ['photos'] })
+    // Face boxes are where profile pictures come from.
+    queryClient.invalidateQueries({ queryKey: ['people'] })
+    queryClient.invalidateQueries({ queryKey: ['person'] })
   }
 
   const setRegionMutation = useMutation({

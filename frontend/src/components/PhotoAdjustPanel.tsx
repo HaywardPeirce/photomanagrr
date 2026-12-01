@@ -90,8 +90,10 @@ export function PhotoAdjustPanel({ imageUrl, onOpsChange }: PhotoAdjustPanelProp
 
   return (
     <div className="space-y-5 text-sm">
-      <div className="overflow-hidden rounded-xl border border-gray-200 bg-black dark:border-gray-800">
-        <canvas ref={canvasRef} className="h-auto w-full" />
+      {/* Same fixed-height frame as Rotate and Crop: tall photos shrink to
+          fit rather than pushing the controls below out of view. */}
+      <div className="flex h-64 w-full items-center justify-center overflow-hidden rounded-xl border border-gray-200 bg-black dark:border-gray-800">
+        <canvas ref={canvasRef} className="max-h-full max-w-full" />
       </div>
 
       <div className="flex items-center justify-between">

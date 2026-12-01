@@ -74,4 +74,7 @@ def render_edit(
     db.add(derivative)
     db.commit()
     db.refresh(derivative)
+    # The grid and album covers show the thumbnail, so it follows the edit.
+    # (The editor's preview follows on its own: see ensure_preview's `of`.)
+    conversion_service.replace_thumbnail(db, photo, edited_array, job_id)
     return derivative

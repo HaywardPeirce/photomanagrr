@@ -6,7 +6,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import activity, albums, derivatives, health, jobs, people, photos, system, tags
+from app.api import (
+    activity,
+    albums,
+    derivatives,
+    folder_albums,
+    health,
+    jobs,
+    people,
+    photos,
+    system,
+    tags,
+)
 from app.api import settings as settings_api
 from app.config import get_settings
 from app.db.migrate import run_migrations
@@ -77,6 +88,7 @@ app.add_middleware(RequestLoggingMiddleware)
 app.include_router(health.router, prefix="/api")
 app.include_router(photos.router, prefix="/api")
 app.include_router(albums.router, prefix="/api")
+app.include_router(folder_albums.router, prefix="/api")
 app.include_router(derivatives.router, prefix="/api")
 app.include_router(tags.router, prefix="/api")
 app.include_router(people.router, prefix="/api")

@@ -17,6 +17,7 @@ const FIELD_LABELS: Record<keyof LibraryFilters, string> = {
   to: 'To',
   format: 'Format',
   person: 'People',
+  together: 'Together',
   tag: 'Tag',
   location: 'Location',
   sort: 'Sort',
@@ -37,9 +38,11 @@ export function FilterDrawer({ filters, onChange, onClear, onClearAll }: FilterD
 
   // 'sort' is a display preference, not a filter that excludes photos -- it
   // doesn't belong in the removable active-filter chip row alongside q.
+  // 'together' is shown as part of the People chip.
   const activeEntries = (Object.entries(filters) as [keyof LibraryFilters, string][]).filter(
-    ([key, value]) => key !== 'q' && key !== 'sort' && value,
+    ([key, value]) => key !== 'q' && key !== 'sort' && key !== 'together' && value,
   )
+  const together = filters.together === '1' && selectedPersonIds.length > 1
 
   function chipLabel(key: keyof LibraryFilters, value: string): string {
     if (key === 'person') {
@@ -47,7 +50,7 @@ export function FilterDrawer({ filters, onChange, onClear, onClearAll }: FilterD
         .split(',')
         .filter(Boolean)
         .map((id) => people?.find((p) => String(p.id) === id)?.name ?? id)
-      return names.join(', ')
+      return together ? `${names.join(' & ')} together` : names.join(', ')
     }
     return value
   }
@@ -157,6 +160,16 @@ export function FilterDrawer({ filters, onChange, onClear, onClearAll }: FilterD
                 </label>
               ))}
             </div>
+            {selectedPersonIds.length > 1 && (
+              <label className="mt-1.5 flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={together}
+                  onChange={(e) => onChange('together', e.target.checked ? '1' : '')}
+                />
+                Only photos with all of them
+              </label>
+            )}
           </div>
         </div>
       )}

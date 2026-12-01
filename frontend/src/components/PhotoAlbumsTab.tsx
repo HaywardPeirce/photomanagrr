@@ -7,6 +7,7 @@ import {
   removePhotosFromAlbum,
 } from '../api/client'
 import { AlbumModeBadge } from './AlbumModeBadge'
+import { albumPath, sortByPath } from '../lib/albumTree'
 
 interface PhotoAlbumsTabProps {
   photoId: number
@@ -52,7 +53,7 @@ export function PhotoAlbumsTab({ photoId }: PhotoAlbumsTabProps) {
           </Link>
         </div>
       )}
-      {(allAlbums ?? []).map((album) => {
+      {sortByPath(allAlbums ?? []).map((album) => {
         const isMember = memberIds.has(album.id)
         return (
           <label
@@ -67,7 +68,7 @@ export function PhotoAlbumsTab({ photoId }: PhotoAlbumsTabProps) {
                   isMember ? removeMutation.mutate(album.id) : addMutation.mutate(album.id)
                 }
               />
-              {album.name}
+              {albumPath(album)}
             </span>
             <AlbumModeBadge mode={album.mode} />
           </label>

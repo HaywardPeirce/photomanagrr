@@ -74,7 +74,7 @@ TASKS = [
     ScheduledTask(
         key="activity_cleanup",
         label="Activity cleanup",
-        description="Deletes activity older than the retention setting, then compacts the database.",
+        description="Deletes activity older than the number of days set below, then compacts the database.",
         hour=3,
         minute=30,
         is_enabled=lambda db: True,
